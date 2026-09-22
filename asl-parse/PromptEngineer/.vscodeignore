@@ -1,0 +1,7 @@
+dist/**/*.map
+.vscode-test/**
+src/**
+tsconfig.json
+esbuild.config.mjs
+.gitignore
+**.md

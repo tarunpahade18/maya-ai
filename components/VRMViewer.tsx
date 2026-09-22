@@ -1,0 +1,722 @@
+import React, {
+  forwardRef,
+  useImperativeHandle,
+  useEffect,
+  useRef,
+} from "react";
+import { StyleSheet, View } from "react-native";
+import { WebView, WebViewMessageEvent } from "react-native-webview";
+
+type Props = {
+  avatarUrl: string;
+};
+
+export type VRMViewerHandle = {
+  postAction: (action: string) => void;
+};
+
+const VRM_HTML = `
+<!DOCTYPE html>
+<html>
+<head>
+<meta
+  name="viewport"
+  content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+/>
+
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+  }
+
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+</head>
+
+<body>
+
+<script type="module">
+
+const send = (type, data = {}) => {
+  try {
+    window.ReactNativeWebView?.postMessage(
+      JSON.stringify({
+        type,
+        ...data
+      })
+    );
+  } catch (e) {
+    console.error("RN bridge error", e);
+  }
+};
+
+window.onerror = (message, source, line, column, error) => {
+  send("error", {
+    stage: "window.onerror",
+    message: String(message),
+    source,
+    line,
+    column,
+    stack: error?.stack || null
+  });
+};
+
+window.addEventListener("unhandledrejection", event => {
+  send("error", {
+    stage: "unhandledrejection",
+    message: String(event.reason),
+    stack: event.reason?.stack || null
+  });
+});
+
+send("viewerInitializing");
+
+try {
+
+  const THREE = await import(
+    "https://esm.sh/three@0.160.0"
+  );
+
+  send("threeLoaded", {
+    version: THREE.REVISION
+  });
+
+  const { GLTFLoader } = await import(
+    "https://esm.sh/three@0.160.0/examples/jsm/loaders/GLTFLoader.js"
+  );
+
+  const { VRMLoaderPlugin, VRMUtils } = await import(
+    "https://esm.sh/@pixiv/three-vrm@2.1.0"
+  );
+
+  send("vrmLibraryLoaded");
+
+  const scene = new THREE.Scene();
+
+  const camera = new THREE.PerspectiveCamera(
+    30,
+    1,
+    0.01,
+    1000
+  );
+
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: true,
+    powerPreference: "high-performance"
+  });
+
+  renderer.setPixelRatio(
+    Math.min(window.devicePixelRatio || 1, 2)
+  );
+
+  renderer.setClearColor(0x000000, 0);
+
+  document.body.appendChild(renderer.domElement);
+
+  // Lighting
+  const ambient = new THREE.HemisphereLight(
+    0xffffff,
+    0x444444,
+    2.0
+  );
+
+  scene.add(ambient);
+
+  const keyLight = new THREE.DirectionalLight(
+    0xffffff,
+    2.5
+  );
+
+  keyLight.position.set(2, 4, 5);
+  scene.add(keyLight);
+
+  const fillLight = new THREE.DirectionalLight(
+    0xffffff,
+    1.0
+  );
+
+  fillLight.position.set(-3, 2, 2);
+  scene.add(fillLight);
+
+  const loader = new GLTFLoader();
+
+  loader.register(parser =>
+    new VRMLoaderPlugin(parser)
+  );
+
+  let currentVRM = null;
+
+  let currentAction = "idle";
+  let actionStart = 0;
+
+  const ACTION_DURATION = 4000;
+
+  function resize() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+
+    if (!width || !height) return;
+
+    renderer.setSize(width, height, false);
+
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+
+    send("resized", {
+      width,
+      height
+    });
+  }
+
+  resize();
+
+  window.addEventListener("resize", resize);
+
+  function disposeVRM(vrm) {
+    if (!vrm) return;
+
+    try {
+      VRMUtils.deepDispose(vrm.scene);
+    } catch (e) {
+      console.warn("VRM dispose failed", e);
+    }
+
+    scene.remove(vrm.scene);
+  }
+
+  function frameModel(vrm) {
+
+    const object = vrm.scene;
+
+    object.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(object);
+
+    if (box.isEmpty()) {
+      throw new Error("VRM bounding box is empty");
+    }
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+
+    send("modelBounds", {
+      min: {
+        x: box.min.x,
+        y: box.min.y,
+        z: box.min.z
+      },
+      max: {
+        x: box.max.x,
+        y: box.max.y,
+        z: box.max.z
+      },
+      size: {
+        x: size.x,
+        y: size.y,
+        z: size.z
+      },
+      center: {
+        x: center.x,
+        y: center.y,
+        z: center.z
+      }
+    });
+
+    // Normalize extremely large/small models.
+    const height = size.y;
+
+    if (height > 0) {
+      const targetHeight = 1.7;
+      const scale = targetHeight / height;
+
+      object.scale.setScalar(scale);
+
+      object.updateMatrixWorld(true);
+    }
+
+    const scaledBox = new THREE.Box3()
+      .setFromObject(object);
+
+    const scaledSize = scaledBox.getSize(
+      new THREE.Vector3()
+    );
+
+    const scaledCenter = scaledBox.getCenter(
+      new THREE.Vector3()
+    );
+
+    // Put feet around y = 0.
+    object.position.y -= scaledBox.min.y;
+
+    object.updateMatrixWorld(true);
+
+    const finalBox = new THREE.Box3()
+      .setFromObject(object);
+
+    const finalCenter = finalBox.getCenter(
+      new THREE.Vector3()
+    );
+
+    const finalSize = finalBox.getSize(
+      new THREE.Vector3()
+    );
+
+    const maxDim = Math.max(
+      finalSize.x,
+      finalSize.y,
+      finalSize.z
+    );
+
+    const fov = THREE.MathUtils.degToRad(
+      camera.fov
+    );
+
+    let distance =
+      maxDim / (2 * Math.tan(fov / 2));
+
+    distance *= 1.35;
+
+    camera.position.set(
+      0,
+      finalCenter.y,
+      distance
+    );
+
+    camera.lookAt(
+      finalCenter.x,
+      finalCenter.y,
+      finalCenter.z
+    );
+
+    camera.near = Math.max(
+      0.001,
+      distance / 100
+    );
+
+    camera.far = distance * 100;
+
+    camera.updateProjectionMatrix();
+
+    send("cameraFramed", {
+      camera: {
+        x: camera.position.x,
+        y: camera.position.y,
+        z: camera.position.z
+      },
+      model: {
+        x: object.position.x,
+        y: object.position.y,
+        z: object.position.z
+      },
+      scale: object.scale.x
+    });
+  }
+
+  async function loadModel(url) {
+
+    if (!url) {
+      throw new Error("No VRM URL supplied");
+    }
+
+    send("loadModelStarted", {
+      url
+    });
+
+    if (currentVRM) {
+      disposeVRM(currentVRM);
+      currentVRM = null;
+    }
+
+    send("fetchStarted", {
+      url
+    });
+
+    const response = await fetch(url, {
+      method: "GET",
+      cache: "no-store"
+    });
+
+    send("fetchResponse", {
+      status: response.status,
+      ok: response.ok,
+      contentType:
+        response.headers.get("content-type"),
+      contentLength:
+        response.headers.get("content-length")
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        "VRM HTTP " +
+        response.status +
+        " " +
+        response.statusText
+      );
+    }
+
+    const buffer =
+      await response.arrayBuffer();
+
+    send("vrmDownloaded", {
+      bytes: buffer.byteLength
+    });
+
+    if (buffer.byteLength < 1000) {
+      throw new Error(
+        "VRM response is suspiciously small: " +
+        buffer.byteLength +
+        " bytes"
+      );
+    }
+
+    send("gltfLoadStarted");
+
+    const gltf = await new Promise((resolve, reject) => {
+
+      loader.parse(
+        buffer,
+        "",
+        resolve,
+        reject
+      );
+
+    });
+
+    send("gltfLoaded");
+
+    const vrm = gltf.userData.vrm;
+
+    if (!vrm) {
+      throw new Error(
+        "GLTF loaded but gltf.userData.vrm is missing. " +
+        "VRMLoaderPlugin did not create a VRM."
+      );
+    }
+
+    currentVRM = vrm;
+
+    // Flip the model to face the camera.
+    vrm.scene.rotation.y = 0;
+
+    scene.add(vrm.scene);
+
+    send("modelAdded");
+
+    frameModel(vrm);
+
+    send("vrmLoaded");
+
+  }
+
+  function animate(time) {
+
+    requestAnimationFrame(animate);
+
+    if (currentVRM) {
+      try {
+        currentVRM.update(
+          Math.min(
+            0.05,
+            (time - (animate.lastTime || time)) / 1000
+          )
+        );
+      } catch (e) {
+        // Do not kill rendering if VRM update fails.
+      }
+
+      // Apply expression / pose from button actions.
+      try {
+        const elapsed = time - actionStart;
+        const expr = currentVRM.expressionManager;
+
+        if (currentAction === "dance") {
+          currentVRM.scene.position.y = Math.abs(Math.sin(time / 300)) * 0.12;
+          currentVRM.scene.rotation.z = Math.sin(time / 500) * 0.25;
+          currentVRM.scene.rotation.y = (elapsed / 1000) * Math.PI;
+        }
+
+        if (currentAction === "wave") {
+          currentVRM.scene.position.y = Math.abs(Math.sin(time / 300)) * 0.1;
+          currentVRM.scene.rotation.z = Math.sin(time / 250) * 0.1;
+        }
+
+        if (currentAction === "smile") {
+          currentVRM.scene.position.y = Math.sin(time / 400) * 0.03;
+        }
+
+        if (currentAction === "blow_kiss") {
+          currentVRM.scene.position.y = Math.abs(Math.sin(time / 300)) * 0.08;
+          currentVRM.scene.rotation.z = Math.sin(time / 500) * 0.05;
+          currentVRM.scene.rotation.y = Math.sin(time / 700) * 0.4;
+        }
+
+        if (expr && currentAction !== "idle") {
+          try {
+            expr.reset();
+            const preset =
+              currentAction === "smile" || currentAction === "wave"
+                ? "happy"
+                : currentAction === "blow_kiss"
+                  ? "relaxed"
+                  : "happy";
+            expr.setValue(preset, 1);
+          } catch (e2) {
+            // expressionManager API may vary by version.
+          }
+        }
+
+        if (elapsed > ACTION_DURATION && currentAction !== "idle") {
+          currentAction = "idle";
+          currentVRM.scene.rotation.set(0, 0, 0);
+          currentVRM.scene.position.y = 0;
+          if (expr) {
+            try {
+              expr.reset();
+            } catch (e3) {
+              // ignore
+            }
+          }
+        }
+      } catch (e) {
+        // Operation unsafe on expressionManager.
+      }
+    }
+
+    animate.lastTime = time;
+
+    renderer.render(
+      scene,
+      camera
+    );
+  }
+
+  animate(0);
+
+  send("renderStarted");
+
+  const handleRNMessage = async (event) => {
+
+    try {
+
+      const message =
+        typeof event.data === "string"
+          ? JSON.parse(event.data)
+          : event.data;
+
+      if (
+        message?.type === "loadModel"
+      ) {
+
+        try {
+          await loadModel(message.url);
+
+          send("loadModelComplete");
+
+        } catch (error) {
+
+          send("error", {
+            stage: "loadModel",
+            message:
+              error?.message ||
+              String(error),
+            stack:
+              error?.stack || null
+          });
+
+        }
+
+      }
+
+      if (
+        message?.type === "action"
+      ) {
+
+        currentAction =
+          message.action || "idle";
+
+        actionStart =
+          performance.now();
+
+        send("actionStarted", {
+          action: currentAction
+        });
+
+      }
+
+    } catch (error) {
+
+      send("error", {
+        stage: "messageParsing",
+        message:
+          error?.message ||
+          String(error)
+      });
+
+    }
+
+  };
+
+  window.addEventListener("message", handleRNMessage);
+  document.addEventListener("message", handleRNMessage);
+
+  send("viewerReady");
+
+} catch (error) {
+
+  send("error", {
+    stage: "viewerInitialization",
+    message:
+      error?.message ||
+      String(error),
+    stack:
+      error?.stack || null
+  });
+
+}
+
+</script>
+
+</body>
+</html>
+`;
+
+export default forwardRef<VRMViewerHandle, Props>(function VRMViewer({
+  avatarUrl,
+}, ref) {
+
+  const webViewRef =
+    useRef<WebView>(null);
+
+  useImperativeHandle(ref, () => ({
+    postAction(action: string) {
+      webViewRef.current?.postMessage(
+        JSON.stringify({
+          type: "action",
+          action,
+        })
+      );
+    },
+  }));
+
+  useEffect(() => {
+
+    if (!avatarUrl) return;
+
+    const timer = setTimeout(() => {
+
+      webViewRef.current?.postMessage(
+        JSON.stringify({
+          type: "loadModel",
+          url: avatarUrl,
+        })
+      );
+
+    }, 500);
+
+    return () => clearTimeout(timer);
+
+  }, [avatarUrl]);
+
+  const onMessage = (
+    event: WebViewMessageEvent
+  ) => {
+
+    try {
+
+      const message =
+        JSON.parse(event.nativeEvent.data);
+
+      console.log(
+        "[VRM WEBVIEW]",
+        message
+      );
+
+      if (
+        message.type === "viewerReady" &&
+        avatarUrl
+      ) {
+
+        webViewRef.current?.postMessage(
+          JSON.stringify({
+            type: "loadModel",
+            url: avatarUrl,
+          })
+        );
+
+      }
+
+      if (message.type === "error") {
+        console.error(
+          "[VRM ERROR]",
+          message.stage,
+          message.message,
+          message.stack
+        );
+      }
+
+    } catch {
+
+      console.log(
+        "[VRM RAW]",
+        event.nativeEvent.data
+      );
+
+    }
+  };
+
+  return (
+    <View style={styles.container}>
+
+      <WebView
+        ref={webViewRef}
+        originWhitelist={["*"]}
+        source={{
+          html: VRM_HTML,
+          baseUrl: "https://localhost/",
+        }}
+        javaScriptEnabled
+        domStorageEnabled
+        allowFileAccess
+        allowUniversalAccessFromFileURLs
+        mixedContentMode="always"
+        onMessage={onMessage}
+        onError={(event) => {
+          console.error(
+            "[WEBVIEW ERROR]",
+            event.nativeEvent
+          );
+        }}
+        onHttpError={(event) => {
+          console.error(
+            "[WEBVIEW HTTP ERROR]",
+            event.nativeEvent
+          );
+        }}
+        style={styles.webview}
+      />
+
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    overflow: "hidden",
+  },
+
+  webview: {
+    flex: 1,
+    backgroundColor: "transparent",
+  },
+});

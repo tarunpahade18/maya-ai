@@ -1,0 +1,10 @@
+name = "animeverse-r2-proxy"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+
+r2_buckets = [
+  { binding = "VRM_BUCKET", bucket_name = "models" }
+]
+
+[vars]
+ALLOWED_ORIGINS = "http://localhost:8081,http://localhost:19006"

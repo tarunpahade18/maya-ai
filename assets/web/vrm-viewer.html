@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #loading {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      color: #fff; font-family: sans-serif; font-size: 14px; z-index: 10;
+    }
+    #loading.hidden { display: none; }
+    #audioMeter {
+      position: fixed; bottom: 10px; left: 10px; color: #0f0; font: 10px monospace; z-index: 10;
+      opacity: 0.6;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">Loading avatar...</div>
+  <div id="audioMeter"></div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+      "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.3.3/lib/three-vrm.module.min.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+    const postToRN = (data) => {
+      try { window.ReactNativeWebView.postMessage(JSON.stringify(data)); } catch (e) {}
+    };
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.2;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a1a2e);
+
+    const camera = new THREE.PerspectiveCamera(28, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 1.3, 4.0);
+    camera.lookAt(0, 1.0, 0);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, Math.PI);
+    dirLight.position.set(1, 2, 3).normalize();
+    scene.add(dirLight);
+    const backLight = new THREE.DirectionalLight(0x8888ff, 0.4);
+    backLight.position.set(-1, 1, -2).normalize();
+    scene.add(backLight);
+
+    let currentVrm = null;
+    let currentMixer = null;
+    const clock = new THREE.Clock();
+
+    const visemeNames = ['aa', 'ih', 'ou', 'ee', 'oh'];
+    let currentVisemes = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+    let targetVisemes = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+    let lipSyncActive = false;
+
+    const emotionExpressions = ['happy', 'angry', 'sad', 'relaxed', 'surprised'];
+
+    /* ── Audio Analysis for Lip Sync ── */
+    let audioContext = null;
+    let analyser = null;
+    let audioSource = null;
+    let audioElement = null;
+    let frequencyData = null;
+
+    const meterEl = document.getElementById('audioMeter');
+
+    function initAudio() {
+      if (audioContext) return;
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.5;
+      frequencyData = new Uint8Array(analyser.frequencyBinCount);
+    }
+
+    function startAudioAnalysis(audioSrc) {
+      initAudio();
+      if (audioSource) { try { audioSource.disconnect(); } catch(e) {} }
+      audioSource = audioContext.createMediaElementSource(audioSrc);
+      audioSource.connect(analyser);
+      analyser.connect(audioContext.destination);
+      lipSyncActive = true;
+    }
+
+    function stopAudioAnalysis() {
+      lipSyncActive = false;
+      visemeNames.forEach(v => { targetVisemes[v] = 0; });
+      if (audioSource) { try { audioSource.disconnect(); } catch(e) {} audioSource = null; }
+    }
+
+    function updateLipSync() {
+      if (!lipSyncActive || !analyser || !frequencyData) return;
+
+      analyser.getByteFrequencyData(frequencyData);
+
+      const len = frequencyData.length;
+      let sum = 0;
+      for (let i = 0; i < len; i++) sum += frequencyData[i];
+      const volume = sum / len / 255;
+
+      if (volume < 0.02) {
+        visemeNames.forEach(v => { targetVisemes[v] = 0; });
+        return;
+      }
+
+      const bass = avgRange(frequencyData, 0, Math.floor(len * 0.15));
+      const midLow = avgRange(frequencyData, Math.floor(len * 0.15), Math.floor(len * 0.35));
+      const mid = avgRange(frequencyData, Math.floor(len * 0.35), Math.floor(len * 0.55));
+      const midHigh = avgRange(frequencyData, Math.floor(len * 0.55), Math.floor(len * 0.75));
+      const high = avgRange(frequencyData, Math.floor(len * 0.75), len);
+
+      targetVisemes.aa = Math.min(1, bass * 2.5);
+      targetVisemes.oh = Math.min(1, midLow * 2.0);
+      targetVisemes.ee = Math.min(1, mid * 2.0);
+      targetVisemes.ih = Math.min(1, midHigh * 2.0);
+      targetVisemes.ou = Math.min(1, high * 2.0);
+    }
+
+    function avgRange(arr, from, to) {
+      let s = 0;
+      for (let i = from; i < to; i++) s += arr[i];
+      return (s / (to - from)) / 255;
+    }
+
+    /* ── TTS with Audio Sync ── */
+    let currentUtterance = null;
+
+    function speakWithLipSync(text, rate, pitch) {
+      stopSpeaking();
+
+      if (!('speechSynthesis' in window)) {
+        postToRN({ type: 'ttsDone' });
+        return;
+      }
+
+      initAudio();
+      if (audioContext.state === 'suspended') audioContext.resume();
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = rate || 1.0;
+      utterance.pitch = pitch || 1.0;
+      utterance.lang = 'en-US';
+
+      const voices = speechSynthesis.getVoices();
+      const femaleVoice = voices.find(v => v.name.includes('Samantha') || v.name.includes('Google US English') || v.name.includes('female'));
+      if (femaleVoice) utterance.voice = femaleVoice;
+
+      utterance.onstart = () => {
+        lipSyncActive = true;
+        postToRN({ type: 'ttsStart' });
+      };
+
+      utterance.onend = () => {
+        lipSyncActive = false;
+        visemeNames.forEach(v => { targetVisemes[v] = 0; });
+        postToRN({ type: 'ttsDone' });
+      };
+
+      utterance.onerror = () => {
+        lipSyncActive = false;
+        visemeNames.forEach(v => { targetVisemes[v] = 0; });
+        postToRN({ type: 'ttsDone' });
+      };
+
+      currentUtterance = utterance;
+      speechSynthesis.speak(utterance);
+
+      simulateLipSync(utterance);
+    }
+
+    function simulateLipSync(utterance) {
+      const text = utterance.text || '';
+      const chars = text.split('');
+      const charDuration = (text.length * 50) / (utterance.rate || 1);
+      const step = Math.max(30, charDuration / chars.length);
+
+      let i = 0;
+      const interval = setInterval(() => {
+        if (!lipSyncActive || i >= chars.length) {
+          clearInterval(interval);
+          return;
+        }
+
+        const ch = chars[i].toLowerCase();
+        const vowelMap = {
+          'a': 'aa', 'e': 'ee', 'i': 'ih', 'o': 'oh', 'u': 'ou',
+          ' ': 'aa', '.': 'aa', ',': 'aa', '!': 'aa', '?': 'aa',
+        };
+
+        visemeNames.forEach(v => { targetVisemes[v] = 0; });
+        const viseme = vowelMap[ch] || 'aa';
+        targetVisemes[viseme] = 0.7 + Math.random() * 0.3;
+
+        if (ch === ' ') {
+          visemeNames.forEach(v => { targetVisemes[v] = 0; });
+        }
+
+        i++;
+      }, step);
+    }
+
+    function stopSpeaking() {
+      if ('speechSynthesis' in window) speechSynthesis.cancel();
+      lipSyncActive = false;
+      visemeNames.forEach(v => { targetVisemes[v] = 0; });
+      currentUtterance = null;
+    }
+
+    /* ── Model Loading ── */
+    function loadVRM(url) {
+      const loadingEl = document.getElementById('loading');
+      loadingEl.classList.remove('hidden');
+      loadingEl.textContent = 'Loading avatar...';
+
+      if (currentVrm) {
+        scene.remove(currentVrm.scene);
+        VRMUtils.deepDispose(currentVrm.scene);
+        currentVrm = null;
+      }
+
+      fetch(url).then(resp => {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.arrayBuffer();
+      }).then(buf => {
+        loadingEl.textContent = 'Parsing... (' + Math.round(buf.byteLength / 1024) + ' KB)';
+        const loader = new GLTFLoader();
+        loader.register((parser) => new VRMLoaderPlugin(parser));
+        const blob = new Blob([buf]);
+        const blobUrl = URL.createObjectURL(blob);
+        loader.load(blobUrl, (gltf) => {
+          URL.revokeObjectURL(blobUrl);
+          const vrm = gltf.userData.vrm;
+          if (!vrm) { postToRN({ type: 'error', message: 'Failed to parse VRM' }); loadingEl.classList.add('hidden'); return; }
+
+          VRMUtils.removeUnnecessaryVertices(gltf.scene);
+          VRMUtils.combineSkeletons(gltf.scene);
+          VRMUtils.combineMorphs(vrm);
+          vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
+          scene.add(vrm.scene);
+          currentVrm = vrm;
+          if (vrm.lookAt) vrm.lookAt.target = camera;
+          currentMixer = new THREE.AnimationMixer(vrm.scene);
+
+          postToRN({ type: 'modelLoaded', vrmVersion: vrm.meta?.version || 'unknown' });
+          loadingEl.classList.add('hidden');
+        }, (progress) => {
+          if (progress.total > 0) {
+            loadingEl.textContent = `Parsing... ${Math.round((progress.loaded / progress.total) * 100)}%`;
+          }
+        }, (error) => {
+          postToRN({ type: 'error', message: 'Parse failed: ' + (error.message || error) });
+          loadingEl.classList.add('hidden');
+        });
+      }).catch((error) => {
+        postToRN({ type: 'error', message: 'Download failed: ' + (error.message || error) });
+        loadingEl.classList.add('hidden');
+      });
+    }
+
+    /* ── Expression Control ── */
+    function setExpression(name, value) {
+      if (!currentVrm?.expressionManager) return;
+      currentVrm.expressionManager.setValue(name, value);
+    }
+
+    function resetExpressions() {
+      if (!currentVrm?.expressionManager) return;
+      [...visemeNames, ...emotionExpressions].forEach(e => setExpression(e, 0));
+    }
+
+    function setEmotion(name, value = 0.8) {
+      resetExpressions();
+      setExpression(name, value);
+    }
+
+    function triggerBlink() {
+      if (!currentVrm?.expressionManager) return;
+      setExpression('blink', 1.0);
+      setTimeout(() => setExpression('blink', 0.0), 120);
+      setTimeout(() => { if (Math.random() > 0.5) { setExpression('blink', 1.0); setTimeout(() => setExpression('blink', 0.0), 100); } }, 250);
+    }
+
+    let blinkTimer = null;
+    function startIdleBlink() {
+      if (blinkTimer) clearInterval(blinkTimer);
+      blinkTimer = setInterval(() => { if (currentVrm && Math.random() > 0.3) triggerBlink(); }, 3000 + Math.random() * 4000);
+    }
+
+    /* ── Animation Loop ── */
+    function animate() {
+      requestAnimationFrame(animate);
+      const delta = clock.getDelta();
+
+      if (currentVrm) {
+        updateLipSync();
+
+        visemeNames.forEach(v => {
+          currentVisemes[v] += (targetVisemes[v] - currentVisemes[v]) * Math.min(delta * 15, 1);
+          setExpression(v, currentVisemes[v]);
+        });
+
+        if (currentMixer) currentMixer.update(delta);
+        currentVrm.update(delta);
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+    startIdleBlink();
+
+    /* ── Message Handler ── */
+    document.addEventListener('message', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        switch (data.type) {
+          case 'loadModel': loadVRM(data.url); break;
+          case 'setExpression': setExpression(data.name, data.value || 0.8); break;
+          case 'setEmotion': setEmotion(data.name, data.value || 0.8); break;
+          case 'clearExpressions': resetExpressions(); break;
+          case 'speak':
+            speakWithLipSync(data.text, data.rate || 1.0, data.pitch || 1.0);
+            break;
+          case 'stopSpeaking': stopSpeaking(); break;
+          case 'playAnimation':
+            if (currentVrm && currentMixer) postToRN({ type: 'animationStarted', name: data.name });
+            break;
+          case 'setPosition': if (currentVrm) currentVrm.scene.position.set(data.x || 0, data.y || 0, data.z || 0); break;
+          case 'setRotation': if (currentVrm) currentVrm.scene.rotation.y = data.y || 0; break;
+          case 'setCamera': camera.position.set(data.x || 0, data.y || 1.3, data.z || 4.0); camera.lookAt(0, 1.0, 0); break;
+          case 'blink': triggerBlink(); break;
+        }
+      } catch (e) { console.error('Msg error:', e); }
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    postToRN({ type: 'viewerReady' });
+  </script>
+</body>
+</html>
