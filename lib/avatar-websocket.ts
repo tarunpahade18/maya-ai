@@ -14,6 +14,8 @@ interface AvatarWSCallbacks {
   onEmotion?: (emotion: EmotionType, intensity?: number) => void;
   onAnimation?: (animation: AnimationType) => void;
   onAudioChunk?: (base64Data: string, format: string) => void;
+  onTranscript?: (text: string) => void;
+  onListening?: (status: string) => void;
   onDone?: (conversationId: string) => void;
   onError?: (code: string, message: string) => void;
   onDisconnected?: () => void;
@@ -70,21 +72,26 @@ export class AvatarWebSocket {
     this.ws = null;
   }
 
-  sendChat(text: string, conversationId?: string) {
+  sendChat(text: string, conversationId?: string, model?: string, tts = true) {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({
       type: 'chat',
       text,
       conversationId,
+      tts,
+      ...(model ? { model } : {}),
     }));
   }
 
-  sendAudio(base64Data: string, format: 'wav' | 'mp3' = 'wav') {
+  sendAudio(base64Data: string, conversationId?: string, model?: string, tts = true) {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({
       type: 'audio',
       data: base64Data,
-      format,
+      format: 'm4a',
+      conversationId,
+      tts,
+      ...(model ? { model } : {}),
     }));
   }
 
@@ -104,6 +111,12 @@ export class AvatarWebSocket {
         break;
       case 'tts_chunk':
         this.callbacks.onAudioChunk?.(msg.data, msg.format);
+        break;
+      case 'transcript':
+        this.callbacks.onTranscript?.(msg.text);
+        break;
+      case 'listening':
+        this.callbacks.onListening?.(msg.status);
         break;
       case 'done':
         this.callbacks.onDone?.(msg.conversationId);

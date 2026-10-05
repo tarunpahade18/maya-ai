@@ -89,7 +89,18 @@ export const api = {
         body: JSON.stringify({ email, password }),
       }),
 
+    apple: (identityToken: string, fullName?: { givenName?: string; familyName?: string }) =>
+      apiRequest<{ user: User; token: string }>('/api/auth/apple', {
+        method: 'POST',
+        body: JSON.stringify({ identityToken, fullName }),
+      }),
+
     me: () => apiRequest<{ user: User }>('/api/auth/me'),
+
+    deleteAccount: () =>
+      apiRequest<{ deleted: boolean; id: string }>('/api/auth/me', {
+        method: 'DELETE',
+      }),
   },
 
   avatars: {

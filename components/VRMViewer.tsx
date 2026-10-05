@@ -6,13 +6,16 @@ import React, {
 } from "react";
 import { StyleSheet, View } from "react-native";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
+import { AVATAR_MOTION_SCRIPT, MOTION_PROFILES } from "../lib/avatar-motion";
 
 type Props = {
   avatarUrl: string;
+  characterId?: string;
 };
 
 export type VRMViewerHandle = {
   postAction: (action: string) => void;
+  setEmotion: (name: string, value?: number) => void;
 };
 
 const VRM_HTML = `
@@ -156,10 +159,25 @@ try {
 
   let currentVRM = null;
 
-  let currentAction = "idle";
-  let actionStart = 0;
+  ${AVATAR_MOTION_SCRIPT}
+  let motion = null;
+  let loadVersion = 0;
+  let motionProfile = ${JSON.stringify(MOTION_PROFILES.sakura)};
+  let pendingAction = null;
+  let pendingEmotion = null;
+  let frameBounds = null;
 
-  const ACTION_DURATION = 4000;
+  function fitCamera() {
+    if (!frameBounds) return;
+    const { center, size } = frameBounds;
+    const halfFov = THREE.MathUtils.degToRad(camera.fov) / 2;
+    const distance = Math.max(size.y, size.x / camera.aspect) / (2 * Math.tan(halfFov)) * 1.3 + size.z / 2;
+    camera.position.set(center.x, center.y, center.z + distance);
+    camera.lookAt(center);
+    camera.near = Math.max(0.001, distance / 100);
+    camera.far = distance * 100;
+    camera.updateProjectionMatrix();
+  }
 
   function resize() {
     const width = window.innerWidth;
@@ -171,6 +189,7 @@ try {
 
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    fitCamera();
 
     send("resized", {
       width,
@@ -247,14 +266,6 @@ try {
     const scaledBox = new THREE.Box3()
       .setFromObject(object);
 
-    const scaledSize = scaledBox.getSize(
-      new THREE.Vector3()
-    );
-
-    const scaledCenter = scaledBox.getCenter(
-      new THREE.Vector3()
-    );
-
     // Put feet around y = 0.
     object.position.y -= scaledBox.min.y;
 
@@ -271,41 +282,8 @@ try {
       new THREE.Vector3()
     );
 
-    const maxDim = Math.max(
-      finalSize.x,
-      finalSize.y,
-      finalSize.z
-    );
-
-    const fov = THREE.MathUtils.degToRad(
-      camera.fov
-    );
-
-    let distance =
-      maxDim / (2 * Math.tan(fov / 2));
-
-    distance *= 1.35;
-
-    camera.position.set(
-      0,
-      finalCenter.y,
-      distance
-    );
-
-    camera.lookAt(
-      finalCenter.x,
-      finalCenter.y,
-      finalCenter.z
-    );
-
-    camera.near = Math.max(
-      0.001,
-      distance / 100
-    );
-
-    camera.far = distance * 100;
-
-    camera.updateProjectionMatrix();
+    frameBounds = { center: finalCenter, size: finalSize };
+    fitCamera();
 
     send("cameraFramed", {
       camera: {
@@ -332,6 +310,8 @@ try {
       url
     });
 
+    const version = ++loadVersion;
+    motion = null;
     if (currentVRM) {
       disposeVRM(currentVRM);
       currentVRM = null;
@@ -403,18 +383,25 @@ try {
       );
     }
 
+    if (version !== loadVersion) {
+      disposeVRM(vrm);
+      return;
+    }
     currentVRM = vrm;
-
-    // Flip the model to face the camera.
-    vrm.scene.rotation.y = 0;
+    VRMUtils.rotateVRM0(vrm);
 
     scene.add(vrm.scene);
 
     send("modelAdded");
 
     frameModel(vrm);
-
-    send("vrmLoaded");
+    motion = createAvatarMotion(THREE, vrm, motionProfile);
+    if (pendingEmotion) motion.setEmotion(pendingEmotion.name, pendingEmotion.value);
+    if (pendingAction) motion.play(pendingAction);
+    pendingAction = null;
+    pendingEmotion = null;
+    vrm.update(0);
+    send("vrmLoaded", { url });
 
   }
 
@@ -422,74 +409,11 @@ try {
 
     requestAnimationFrame(animate);
 
-    if (currentVRM) {
-      try {
-        currentVRM.update(
-          Math.min(
-            0.05,
-            (time - (animate.lastTime || time)) / 1000
-          )
-        );
-      } catch (e) {
-        // Do not kill rendering if VRM update fails.
-      }
-
-      // Apply expression / pose from button actions.
-      try {
-        const elapsed = time - actionStart;
-        const expr = currentVRM.expressionManager;
-
-        if (currentAction === "dance") {
-          currentVRM.scene.position.y = Math.abs(Math.sin(time / 300)) * 0.12;
-          currentVRM.scene.rotation.z = Math.sin(time / 500) * 0.25;
-          currentVRM.scene.rotation.y = (elapsed / 1000) * Math.PI;
-        }
-
-        if (currentAction === "wave") {
-          currentVRM.scene.position.y = Math.abs(Math.sin(time / 300)) * 0.1;
-          currentVRM.scene.rotation.z = Math.sin(time / 250) * 0.1;
-        }
-
-        if (currentAction === "smile") {
-          currentVRM.scene.position.y = Math.sin(time / 400) * 0.03;
-        }
-
-        if (currentAction === "blow_kiss") {
-          currentVRM.scene.position.y = Math.abs(Math.sin(time / 300)) * 0.08;
-          currentVRM.scene.rotation.z = Math.sin(time / 500) * 0.05;
-          currentVRM.scene.rotation.y = Math.sin(time / 700) * 0.4;
-        }
-
-        if (expr && currentAction !== "idle") {
-          try {
-            expr.reset();
-            const preset =
-              currentAction === "smile" || currentAction === "wave"
-                ? "happy"
-                : currentAction === "blow_kiss"
-                  ? "relaxed"
-                  : "happy";
-            expr.setValue(preset, 1);
-          } catch (e2) {
-            // expressionManager API may vary by version.
-          }
-        }
-
-        if (elapsed > ACTION_DURATION && currentAction !== "idle") {
-          currentAction = "idle";
-          currentVRM.scene.rotation.set(0, 0, 0);
-          currentVRM.scene.position.y = 0;
-          if (expr) {
-            try {
-              expr.reset();
-            } catch (e3) {
-              // ignore
-            }
-          }
-        }
-      } catch (e) {
-        // Operation unsafe on expressionManager.
-      }
+    const delta = Math.min(0.05, Math.max(0, (time - (animate.lastTime ?? time)) / 1000));
+    if (currentVRM && !document.hidden) {
+      // Pose before VRM.update: it copies normalized bones and advances spring bones.
+      motion?.update(delta);
+      currentVRM.update(delta);
     }
 
     animate.lastTime = time;
@@ -518,6 +442,7 @@ try {
       ) {
 
         try {
+          motionProfile = message.profile || motionProfile;
           await loadModel(message.url);
 
           send("loadModelComplete");
@@ -541,16 +466,17 @@ try {
         message?.type === "action"
       ) {
 
-        currentAction =
-          message.action || "idle";
+        if (motion) {
+          if (motion.play(message.action)) send("actionStarted", { action: message.action });
+        } else {
+          pendingAction = message.action;
+        }
 
-        actionStart =
-          performance.now();
+      }
 
-        send("actionStarted", {
-          action: currentAction
-        });
-
+      if (message?.type === "setEmotion") {
+        if (motion) motion.setEmotion(message.name, message.value);
+        else pendingEmotion = { name: message.name, value: message.value };
       }
 
     } catch (error) {
@@ -592,40 +518,36 @@ try {
 
 export default forwardRef<VRMViewerHandle, Props>(function VRMViewer({
   avatarUrl,
+  characterId = "sakura",
 }, ref) {
 
   const webViewRef =
     useRef<WebView>(null);
 
+  const readyRef = useRef(false);
+  const modelReadyRef = useRef(false);
+  const pendingCommandsRef = useRef<Record<string, unknown>>({});
+  const profile = MOTION_PROFILES[characterId as keyof typeof MOTION_PROFILES] || MOTION_PROFILES.sakura;
+  const postCommand = (command: { type: string; [key: string]: unknown }) => {
+    if (modelReadyRef.current) webViewRef.current?.postMessage(JSON.stringify(command));
+    else pendingCommandsRef.current[command.type] = command;
+  };
+
   useImperativeHandle(ref, () => ({
     postAction(action: string) {
-      webViewRef.current?.postMessage(
-        JSON.stringify({
-          type: "action",
-          action,
-        })
-      );
+      postCommand({ type: "action", action });
+    },
+    setEmotion(name: string, value = 0.7) {
+      postCommand({ type: "setEmotion", name, value });
     },
   }));
 
   useEffect(() => {
-
-    if (!avatarUrl) return;
-
-    const timer = setTimeout(() => {
-
-      webViewRef.current?.postMessage(
-        JSON.stringify({
-          type: "loadModel",
-          url: avatarUrl,
-        })
-      );
-
-    }, 500);
-
-    return () => clearTimeout(timer);
-
-  }, [avatarUrl]);
+    modelReadyRef.current = false;
+    if (readyRef.current && avatarUrl) {
+      webViewRef.current?.postMessage(JSON.stringify({ type: "loadModel", url: avatarUrl, profile }));
+    }
+  }, [avatarUrl, profile]);
 
   const onMessage = (
     event: WebViewMessageEvent
@@ -641,6 +563,15 @@ export default forwardRef<VRMViewerHandle, Props>(function VRMViewer({
         message
       );
 
+      if (message.type === "viewerReady") readyRef.current = true;
+      if (message.type === "vrmLoaded" && message.url === avatarUrl) {
+        modelReadyRef.current = true;
+        for (const command of Object.values(pendingCommandsRef.current)) {
+          webViewRef.current?.postMessage(JSON.stringify(command));
+        }
+        pendingCommandsRef.current = {};
+      }
+
       if (
         message.type === "viewerReady" &&
         avatarUrl
@@ -650,6 +581,7 @@ export default forwardRef<VRMViewerHandle, Props>(function VRMViewer({
           JSON.stringify({
             type: "loadModel",
             url: avatarUrl,
+            profile,
           })
         );
 
@@ -684,6 +616,7 @@ export default forwardRef<VRMViewerHandle, Props>(function VRMViewer({
           html: VRM_HTML,
           baseUrl: "https://localhost/",
         }}
+        onLoadStart={() => { readyRef.current = false; modelReadyRef.current = false; }}
         javaScriptEnabled
         domStorageEnabled
         allowFileAccess

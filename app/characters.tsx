@@ -7,10 +7,10 @@ import {
   StyleSheet,
   SafeAreaView,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { api, Avatar } from '../lib/api';
-import { useAuth } from '../context/AuthContext';
 
 const CHARACTERS = [
   {
@@ -20,6 +20,7 @@ const CHARACTERS = [
     color: '#FF6B9D',
     desc: 'Cheerful & energetic anime girl who loves singing and dancing',
     r2Key: 'Avatar1.vrm',
+    motion: 'Lively dance · expressive gestures',
   },
   {
     id: 'kaito',
@@ -28,6 +29,7 @@ const CHARACTERS = [
     color: '#4ECDC4',
     desc: 'Cool mysterious musician with a hidden soft side',
     r2Key: 'avatar2.vroid',
+    motion: 'Laid-back rhythm · subtle gestures',
   },
   {
     id: 'luna',
@@ -36,6 +38,7 @@ const CHARACTERS = [
     color: '#9B59B6',
     desc: 'Magical cat girl from another dimension, playful & wise',
     r2Key: 'Avatar1.vrm',
+    motion: 'Playful sway · light gestures',
   },
   {
     id: 'ryu',
@@ -44,31 +47,38 @@ const CHARACTERS = [
     color: '#E74C3C',
     desc: 'Dragon warrior, brave and honorable protector',
     r2Key: 'avatar2.vroid',
+    motion: 'Steady rhythm · restrained gestures',
   },
 ];
 
 const R2_BASE = 'https://silent-dew-6a5c.tarunpahade55.workers.dev/vrm';
 
-export default function CharactersScreen() {
+export default function CharactersScreen({ embedded = false }: { embedded?: boolean }) {
   const router = useRouter();
-  const { user } = useAuth();
   const [avatars, setAvatars] = useState<Avatar[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    loadAvatars();
+    (async () => {
+      try {
+        const { avatars: dbAvatars } = await api.avatars.list();
+        setAvatars(dbAvatars);
+      } catch {}
+      setLoading(false);
+    })();
   }, []);
 
-  const loadAvatars = async () => {
-    try {
-      const { avatars: dbAvatars } = await api.avatars.list();
-      setAvatars(dbAvatars);
-    } catch {}
-    setLoading(false);
-  };
-
   const handleSelect = (charId: string, charName: string, r2Key: string) => {
-    const avatarUrl = `${R2_BASE}/${r2Key}`;
+    const baseName = r2Key.replace(/\.(vrm|vroid)$/i, '').toLowerCase();
+    const exportedAvatar = avatars.find(avatar => avatar.file_type === 'vrm' && (
+      avatar.name.toLowerCase() === charName.toLowerCase() ||
+      avatar.r2_key.replace(/\.vrm$/i, '').toLowerCase() === baseName
+    ));
+    if (!exportedAvatar && /\.vroid$/i.test(r2Key)) {
+      Alert.alert('VRM export needed', `${charName}'s model is a VRoid Studio project. Export it as a VRM avatar and upload it with the name ${charName} to enable animated chat.`);
+      return;
+    }
+    const avatarUrl = exportedAvatar?.file_url || `${R2_BASE}/${exportedAvatar?.r2_key || r2Key}`;
     router.push({
       pathname: '/chat/[characterId]',
       params: {
@@ -91,6 +101,7 @@ export default function CharactersScreen() {
       <View style={styles.cardInfo}>
         <Text style={[styles.cardName, { color: item.color }]}>{item.name}</Text>
         <Text style={styles.cardDesc}>{item.desc}</Text>
+        <Text style={[styles.motionLabel, { color: item.color }]}>{item.motion}</Text>
       </View>
       <View style={[styles.chatBtn, { backgroundColor: item.color }]}>
         <Text style={styles.chatBtnText}>Chat</Text>
@@ -101,10 +112,12 @@ export default function CharactersScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backText}>{'\u{2190}'}</Text>
-        </TouchableOpacity>
-        <Text style={styles.title}>Choose a Character</Text>
+        {!embedded && (
+          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+            <Text style={styles.backText}>{'\u{2190}'}</Text>
+          </TouchableOpacity>
+        )}
+        <Text style={[styles.title, !embedded && { marginLeft: 12 }]}>Choose a Character</Text>
       </View>
 
       <Text style={styles.subtitle}>Start a conversation with an anime character</Text>
@@ -146,6 +159,7 @@ const styles = StyleSheet.create({
   cardInfo: { flex: 1 },
   cardName: { fontSize: 17, fontWeight: '700', marginBottom: 2 },
   cardDesc: { color: '#999', fontSize: 13, lineHeight: 18 },
+  motionLabel: { fontSize: 11, lineHeight: 16, marginTop: 6 },
   chatBtn: { borderRadius: 14, paddingHorizontal: 18, paddingVertical: 8 },
   chatBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
 });

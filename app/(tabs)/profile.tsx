@@ -1,12 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
-  Switch,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { router } from 'expo-router';
 import { Colors, Spacing, FontSizes, BorderRadius } from '@/constants/theme';
@@ -21,13 +21,52 @@ export default function ProfileScreen() {
     toggleSTT,
   } = useApp();
 
-  const { user, logout } = useAuth();
+  const { user, logout, deleteAccount } = useAuth();
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const handleLogout = () => {
     Alert.alert('Logout', 'Are you sure you want to logout?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Logout', style: 'destructive', onPress: () => logout() },
     ]);
+  };
+
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Delete Account',
+      'This will permanently delete your account and all of your data. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              'Are you absolutely sure?',
+              'Your avatars, conversations, and messages will be erased forever.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Delete Forever', style: 'destructive', onPress: confirmDeleteAccount },
+              ]
+            );
+          },
+        },
+      ]
+    );
+  };
+
+  const confirmDeleteAccount = async () => {
+    try {
+      setIsDeleting(true);
+      await deleteAccount();
+    } catch (error) {
+      Alert.alert(
+        'Error',
+        error instanceof Error ? error.message : 'Failed to delete account'
+      );
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -94,8 +133,24 @@ export default function ProfileScreen() {
       </View>
 
       <View style={styles.footer}>
-        <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
-          <Text style={styles.logoutText}>Logout</Text>
+        <Text style={styles.footerTitle}>Account</Text>
+        <TouchableOpacity
+          style={[styles.logoutButton, isDeleting && styles.buttonDisabled]}
+          onPress={handleLogout}
+          disabled={isDeleting}
+        >
+          <Text style={styles.logoutText}>Sign Out</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.deleteButton, isDeleting && styles.buttonDisabled]}
+          onPress={handleDeleteAccount}
+          disabled={isDeleting}
+        >
+          {isDeleting ? (
+            <ActivityIndicator color={Colors.dark.tint} />
+          ) : (
+            <Text style={styles.deleteText}>Delete Account</Text>
+          )}
         </TouchableOpacity>
         <Text style={styles.footerText}>AnimeVerse v1.0.0</Text>
       </View>
@@ -236,17 +291,47 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.xl,
     marginBottom: 100,
   },
+  footerTitle: {
+    color: Colors.dark.text,
+    fontSize: FontSizes.lg,
+    fontWeight: 'bold',
+    marginBottom: Spacing.md,
+  },
   logoutButton: {
     backgroundColor: '#E50914',
     borderRadius: 12,
     paddingHorizontal: 32,
     paddingVertical: 12,
     marginBottom: 16,
+    minWidth: 200,
+    minHeight: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   logoutText: {
     color: '#fff',
     fontSize: FontSizes.md,
     fontWeight: '700',
+  },
+  deleteButton: {
+    borderWidth: 1,
+    borderColor: '#E50914',
+    borderRadius: 12,
+    paddingHorizontal: 32,
+    paddingVertical: 12,
+    marginBottom: 16,
+    minWidth: 200,
+    minHeight: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteText: {
+    color: '#E50914',
+    fontSize: FontSizes.md,
+    fontWeight: '700',
+  },
+  buttonDisabled: {
+    opacity: 0.5,
   },
   footerText: {
     color: Colors.dark.muted,

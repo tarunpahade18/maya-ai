@@ -1,17 +1,7 @@
-import React, { useEffect } from 'react';
-import { View, ActivityIndicator } from 'react-native';
-import { useRouter } from 'expo-router';
+import React from 'react';
 
-export default function ChatTab() {
-  const router = useRouter();
+import CharactersScreen from '../characters';
 
-  useEffect(() => {
-    router.replace('/characters' as any);
-  }, []);
-
-  return (
-    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0F0F0F' }}>
-      <ActivityIndicator size="large" color="#E50914" />
-    </View>
-  );
+export default function HomeTab() {
+  return <CharactersScreen embedded />;
 }

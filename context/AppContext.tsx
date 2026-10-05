@@ -50,7 +50,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
   const [isSTTEnabled, setIsSTTEnabled] = useState(() => {
     const stored = Storage.getItem('isSTTEnabled');
-    return stored ? JSON.parse(stored) : false;
+    return stored ? JSON.parse(stored) : true;
   });
 
   const addToFavorites = (dramaId: string) => {

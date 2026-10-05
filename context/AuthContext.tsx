@@ -8,8 +8,10 @@ interface AuthContextType {
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
+  loginWithApple: (identityToken: string, fullName?: { givenName?: string; familyName?: string }) => Promise<void>;
   register: (email: string, username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -40,23 +42,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const login = useCallback(async (email: string, password: string) => {
-    const { user: userData, token: newToken } = await api.auth.login(email, password);
+  const persistSession = useCallback(async (userData: User, newToken: string) => {
     await AsyncStorage.setItem('auth_token', newToken);
     setAuthToken(newToken);
     setToken(newToken);
     setUser(userData);
   }, []);
+
+  const login = useCallback(async (email: string, password: string) => {
+    const { user: userData, token: newToken } = await api.auth.login(email, password);
+    await persistSession(userData, newToken);
+  }, [persistSession]);
+
+  const loginWithApple = useCallback(
+    async (identityToken: string, fullName?: { givenName?: string; familyName?: string }) => {
+      const { user: userData, token: newToken } = await api.auth.apple(identityToken, fullName);
+      await persistSession(userData, newToken);
+    },
+    [persistSession]
+  );
 
   const register = useCallback(async (email: string, username: string, password: string) => {
     const { user: userData, token: newToken } = await api.auth.register(email, username, password);
-    await AsyncStorage.setItem('auth_token', newToken);
-    setAuthToken(newToken);
-    setToken(newToken);
-    setUser(userData);
-  }, []);
+    await persistSession(userData, newToken);
+  }, [persistSession]);
 
   const logout = useCallback(async () => {
+    await AsyncStorage.removeItem('auth_token');
+    setAuthToken(null);
+    setToken(null);
+    setUser(null);
+  }, []);
+
+  const deleteAccount = useCallback(async () => {
+    await api.auth.deleteAccount();
     await AsyncStorage.removeItem('auth_token');
     setAuthToken(null);
     setToken(null);
@@ -71,8 +90,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isLoading,
         isAuthenticated: !!user,
         login,
+        loginWithApple,
         register,
         logout,
+        deleteAccount,
       }}
     >
       {children}
