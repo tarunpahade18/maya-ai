@@ -2,164 +2,353 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
-  TouchableOpacity,
+  Pressable,
   FlatList,
   StyleSheet,
-  SafeAreaView,
   ActivityIndicator,
   Alert,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import * as Haptics from 'expo-haptics';
 import { api, Avatar } from '../lib/api';
+import {
+  CHARACTERS,
+  CharacterMeta,
+  getCharacter,
+  hasExportedVRM,
+  resolveAvatarUrl,
+} from '../lib/characters';
 
-const CHARACTERS = [
-  {
-    id: 'sakura',
-    name: 'Sakura',
-    emoji: '\u{1F338}',
-    color: '#FF6B9D',
-    desc: 'Cheerful & energetic anime girl who loves singing and dancing',
-    r2Key: 'Avatar1.vrm',
-    motion: 'Lively dance · expressive gestures',
-  },
-  {
-    id: 'kaito',
-    name: 'Kaito',
-    emoji: '\u{1F3B6}',
-    color: '#4ECDC4',
-    desc: 'Cool mysterious musician with a hidden soft side',
-    r2Key: 'avatar2.vroid',
-    motion: 'Laid-back rhythm · subtle gestures',
-  },
-  {
-    id: 'luna',
-    name: 'Luna',
-    emoji: '\u{1F431}',
-    color: '#9B59B6',
-    desc: 'Magical cat girl from another dimension, playful & wise',
-    r2Key: 'Avatar1.vrm',
-    motion: 'Playful sway · light gestures',
-  },
-  {
-    id: 'ryu',
-    name: 'Ryu',
-    emoji: '\u{1F525}',
-    color: '#E74C3C',
-    desc: 'Dragon warrior, brave and honorable protector',
-    r2Key: 'avatar2.vroid',
-    motion: 'Steady rhythm · restrained gestures',
-  },
-];
+const SERIF = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia' });
 
-const R2_BASE = 'https://silent-dew-6a5c.tarunpahade55.workers.dev/vrm';
+const palette = {
+  background: '#0B0B0A',
+  surface: '#131312',
+  ink: '#F4F1E6',
+  muted: '#8B8A80',
+  faint: '#5E5D55',
+  hairline: '#232320',
+  accent: '#F2EE9B',
+};
 
 export default function CharactersScreen({ embedded = false }: { embedded?: boolean }) {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [avatars, setAvatars] = useState<Avatar[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let alive = true;
     (async () => {
       try {
         const { avatars: dbAvatars } = await api.avatars.list();
-        setAvatars(dbAvatars);
+        if (alive) setAvatars(dbAvatars);
       } catch {}
-      setLoading(false);
+      if (alive) setLoading(false);
     })();
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  const handleSelect = (charId: string, charName: string, r2Key: string) => {
-    const baseName = r2Key.replace(/\.(vrm|vroid)$/i, '').toLowerCase();
-    const exportedAvatar = avatars.find(avatar => avatar.file_type === 'vrm' && (
-      avatar.name.toLowerCase() === charName.toLowerCase() ||
-      avatar.r2_key.replace(/\.vrm$/i, '').toLowerCase() === baseName
-    ));
-    if (!exportedAvatar && /\.vroid$/i.test(r2Key)) {
-      Alert.alert('VRM export needed', `${charName}'s model is a VRoid Studio project. Export it as a VRM avatar and upload it with the name ${charName} to enable animated chat.`);
+  const handleSelect = (charId: string) => {
+    const char = getCharacter(charId);
+    if (/\.vroid$/i.test(char.r2Key) && !hasExportedVRM(char, avatars)) {
+      Alert.alert(
+        'VRM export needed',
+        `${char.name}'s model is a VRoid Studio project. Export it as a VRM avatar and upload it with the name ${char.name} to enable animated chat.`
+      );
       return;
     }
-    const avatarUrl = exportedAvatar?.file_url || `${R2_BASE}/${exportedAvatar?.r2_key || r2Key}`;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     router.push({
       pathname: '/chat/[characterId]',
       params: {
-        characterId: charId,
-        characterName: charName,
-        avatarUrl: avatarUrl,
+        characterId: char.id,
+        characterName: char.name,
+        avatarUrl: resolveAvatarUrl(char, avatars),
       },
     } as any);
   };
 
-  const renderCharacter = ({ item }: { item: typeof CHARACTERS[0] }) => (
-    <TouchableOpacity
-      style={[styles.card, { borderColor: item.color + '40' }]}
-      onPress={() => handleSelect(item.id, item.name, item.r2Key)}
-      activeOpacity={0.7}
-    >
-      <View style={[styles.avatarCircle, { backgroundColor: item.color + '20' }]}>
-        <Text style={styles.avatarEmoji}>{item.emoji}</Text>
-      </View>
-      <View style={styles.cardInfo}>
-        <Text style={[styles.cardName, { color: item.color }]}>{item.name}</Text>
-        <Text style={styles.cardDesc}>{item.desc}</Text>
-        <Text style={[styles.motionLabel, { color: item.color }]}>{item.motion}</Text>
-      </View>
-      <View style={[styles.chatBtn, { backgroundColor: item.color }]}>
-        <Text style={styles.chatBtnText}>Chat</Text>
-      </View>
-    </TouchableOpacity>
-  );
+  const renderCharacter = ({ item }: { item: CharacterMeta }) => {
+    if (loading) {
+      return (
+        <View style={[styles.card, styles.skeletonCard]}>
+          <View style={styles.skeletonDot} />
+          <View style={styles.skeletonBody}>
+            <View style={styles.skeletonName} />
+            <View style={styles.skeletonLine} />
+            <View style={[styles.skeletonLine, { width: '55%' }]} />
+          </View>
+        </View>
+      );
+    }
+
+    return (
+      <Pressable
+        onPress={() => handleSelect(item.id)}
+        accessibilityRole="button"
+        accessibilityLabel={`Chat with ${item.name}. ${item.desc}`}
+        style={({ pressed }) => [
+          styles.card,
+          { borderColor: item.color + '26' },
+          pressed && styles.cardPressed,
+        ]}
+      >
+        <View style={[styles.glow, { backgroundColor: item.color + '14' }]} />
+        <Text style={[styles.monogram, { color: item.color }]} accessibilityElementsHidden>
+          {item.name.charAt(0).toUpperCase()}
+        </Text>
+
+        <View style={styles.cardTop}>
+          <View style={[styles.dot, { backgroundColor: item.color }]} />
+          <Text style={styles.motion} numberOfLines={1}>
+            {item.motion}
+          </Text>
+        </View>
+
+        <View>
+          <Text style={styles.cardName}>{item.name}</Text>
+          <Text style={styles.cardDesc} numberOfLines={2}>
+            {item.desc}
+          </Text>
+          <View style={styles.ctaRow}>
+            <Text style={styles.ctaText}>Start chat</Text>
+            <View style={styles.ctaArrow}>
+              <Text style={styles.ctaArrowText}>{'\u{2192}'}</Text>
+            </View>
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        {!embedded && (
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-            <Text style={styles.backText}>{'\u{2190}'}</Text>
-          </TouchableOpacity>
-        )}
-        <Text style={[styles.title, !embedded && { marginLeft: 12 }]}>Choose a Character</Text>
-      </View>
+    <View style={styles.container}>
+      <FlatList
+        data={CHARACTERS}
+        renderItem={renderCharacter}
+        keyExtractor={(item) => item.id}
+        numColumns={2}
+        columnWrapperStyle={styles.row}
+        contentContainerStyle={[styles.list, { paddingTop: insets.top + 8 }]}
+        showsVerticalScrollIndicator={false}
+        ListHeaderComponent={
+          <View>
+            <View style={styles.topRow}>
+              {!embedded && (
+                <Pressable
+                  onPress={() => router.back()}
+                  style={styles.backBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go back"
+                >
+                  <Text style={styles.backText}>{'\u{2190}'}</Text>
+                </Pressable>
+              )}
+              <Text style={styles.wordmark}>daydream</Text>
+              <View style={styles.castPill}>
+                <View style={styles.pillDot} />
+                <Text style={styles.pillText}>{String(CHARACTERS.length).padStart(2, '0')} CAST</Text>
+              </View>
+            </View>
 
-      <Text style={styles.subtitle}>Start a conversation with an anime character</Text>
+            <Text style={styles.title}>
+              Choose your{'\n'}
+              <Text style={styles.titleAccent}>companion</Text>
+            </Text>
+            <Text style={styles.subtitle}>
+              A small cast of characters, ready to talk, move, and keep you company.
+            </Text>
 
-      {loading ? (
-        <ActivityIndicator size="large" color="#E50914" style={{ marginTop: 40 }} />
-      ) : (
-        <FlatList
-          data={CHARACTERS}
-          renderItem={renderCharacter}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.list}
-          showsVerticalScrollIndicator={false}
-        />
-      )}
-    </SafeAreaView>
+            <View style={styles.sectionRow}>
+              <Text style={styles.sectionLabel}>THE CAST</Text>
+              <Text style={styles.sectionCount}>
+                {loading ? 'SYNCING' : `${CHARACTERS.length} CHARACTERS`}
+              </Text>
+            </View>
+          </View>
+        }
+        ListFooterComponent={
+          loading ? (
+            <ActivityIndicator color={palette.accent} style={styles.loader} />
+          ) : (
+            <Text style={styles.footnote}>More companions arriving soon.</Text>
+          )
+        }
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0F0F0F' },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 12 },
-  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#1E1E2E', justifyContent: 'center', alignItems: 'center' },
-  backText: { color: '#fff', fontSize: 18 },
-  title: { color: '#fff', fontSize: 22, fontWeight: '800', marginLeft: 12 },
-  subtitle: { color: '#666', fontSize: 14, paddingHorizontal: 16, marginTop: 4, marginBottom: 20 },
-  list: { paddingHorizontal: 16, gap: 12, paddingBottom: 32 },
-  card: {
+  container: { flex: 1, backgroundColor: palette.background },
+  list: {
+    paddingHorizontal: 20,
+    paddingTop: 8,
+    paddingBottom: 40,
+    gap: 12,
+  },
+  row: { gap: 12 },
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1A1A2E',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    gap: 14,
+    gap: 12,
+    marginBottom: 30,
   },
-  avatarCircle: { width: 56, height: 56, borderRadius: 28, justifyContent: 'center', alignItems: 'center' },
-  avatarEmoji: { fontSize: 28 },
-  cardInfo: { flex: 1 },
-  cardName: { fontSize: 17, fontWeight: '700', marginBottom: 2 },
-  cardDesc: { color: '#999', fontSize: 13, lineHeight: 18 },
-  motionLabel: { fontSize: 11, lineHeight: 16, marginTop: 6 },
-  chatBtn: { borderRadius: 14, paddingHorizontal: 18, paddingVertical: 8 },
-  chatBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: palette.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backText: { color: palette.ink, fontSize: 17 },
+  wordmark: {
+    color: palette.ink,
+    fontSize: 24,
+    fontFamily: SERIF,
+    letterSpacing: -0.5,
+  },
+  castPill: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: palette.hairline,
+  },
+  pillDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: palette.accent },
+  pillText: {
+    color: palette.muted,
+    fontSize: 9.5,
+    letterSpacing: 1.2,
+    fontWeight: '700',
+  },
+  title: {
+    color: palette.ink,
+    fontSize: 40,
+    lineHeight: 43,
+    fontFamily: SERIF,
+    letterSpacing: -1,
+  },
+  titleAccent: { color: palette.accent, fontStyle: 'italic' },
+  subtitle: {
+    color: palette.muted,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 14,
+    maxWidth: 300,
+  },
+  sectionRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    marginTop: 32,
+    marginBottom: 14,
+  },
+  sectionLabel: {
+    color: palette.ink,
+    fontSize: 11,
+    letterSpacing: 1.8,
+    fontWeight: '700',
+  },
+  sectionCount: {
+    color: palette.faint,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    fontWeight: '600',
+  },
+  card: {
+    flex: 1,
+    minHeight: 206,
+    backgroundColor: palette.surface,
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 14,
+    overflow: 'hidden',
+    justifyContent: 'space-between',
+    borderCurve: 'continuous',
+  },
+  cardPressed: { opacity: 0.86, transform: [{ scale: 0.98 }] },
+  glow: {
+    position: 'absolute',
+    width: 150,
+    height: 150,
+    borderRadius: 75,
+    right: -55,
+    top: -45,
+  },
+  monogram: {
+    position: 'absolute',
+    right: -6,
+    top: -28,
+    fontFamily: SERIF,
+    fontSize: 132,
+    lineHeight: 150,
+    opacity: 0.16,
+  },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  motion: {
+    flex: 1,
+    color: '#6F6E65',
+    fontSize: 9,
+    letterSpacing: 1.1,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  cardName: {
+    color: palette.ink,
+    fontFamily: SERIF,
+    fontSize: 25,
+    letterSpacing: -0.3,
+  },
+  cardDesc: {
+    color: palette.muted,
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: 4,
+  },
+  ctaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+  },
+  ctaText: {
+    color: palette.accent,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  ctaArrow: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: palette.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ctaArrowText: { color: palette.background, fontSize: 15, fontWeight: '700', marginTop: -1 },
+  skeletonCard: { borderColor: '#1C1C19', justifyContent: 'space-between' },
+  skeletonDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#242421' },
+  skeletonBody: { gap: 8 },
+  skeletonName: { width: '70%', height: 22, borderRadius: 8, backgroundColor: '#1E1E1B' },
+  skeletonLine: { width: '100%', height: 9, borderRadius: 5, backgroundColor: '#191918' },
+  loader: { marginTop: 8 },
+  footnote: {
+    color: palette.faint,
+    fontSize: 11,
+    letterSpacing: 0.4,
+    textAlign: 'center',
+    marginTop: 20,
+  },
 });

@@ -1,12 +1,19 @@
 {
   "expo": {
-    "name": "Waifu AI Girlfriend",
+    "name": "DayDream",
     "slug": "waifu",
-    "version": "1.0.0",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "comicdrama",
     "userInterfaceStyle": "automatic",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/ac25e32b-3d5d-4d5a-a97a-5f443273ee39",
+      "fallbackToCacheTimeout": 0
+    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.waifuaigf.app",

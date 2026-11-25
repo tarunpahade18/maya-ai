@@ -38,9 +38,16 @@ function createAvatarMotion(THREE, vrm, profile) {
   let action = 'idle', age = 0, time = 0, blendAge = 1;
   let blinkAt = 2.5 + Math.random() * 2, blinkAge = -1;
   const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  // rotateVRM0() spins VRM0 scenes 180° around Y after load. Pose offsets are
+  // authored in the VRM1 frame, so conjugate them (negate X/Z euler) when the
+  // hips world frame carries that flip — keeps world-space motion identical.
+  vrm.scene.updateMatrixWorld(true);
+  const hipsWorldQ = new THREE.Quaternion();
+  if (hips) hips.node.getWorldQuaternion(hipsWorldQ);
+  const flipped = Math.abs(hipsWorldQ.y) > 0.7 && Math.abs(hipsWorldQ.w) < 0.7;
   const pose = (name, x = 0, y = 0, z = 0) => {
     const b = bones[name];
-    if (b) b.target.copy(b.rest).multiply(offset.setFromEuler(euler.set(x, y, z)));
+    if (b) b.target.copy(b.rest).multiply(offset.setFromEuler(euler.set(flipped ? -x : x, y, flipped ? -z : z)));
   };
 
   // Pin the ankle targets in world space. Two-bone IK lets the pelvis groove
@@ -85,8 +92,9 @@ function createAvatarMotion(THREE, vrm, profile) {
       const distance = Math.max(Math.abs(leg.lengthA - leg.lengthB) + 0.00001,
         Math.min(direction.length(), leg.lengthA + leg.lengthB - 0.00001));
       direction.normalize();
-      // Normalized VRM bones use the same forward direction across VRM versions.
-      pole.set(0, 0, 1).transformDirection(vrm.humanoid.normalizedHumanBonesRoot.matrixWorld);
+      // Normalized root carries rotateVRM0's 180° flip for VRM0, so negate the
+      // authored pole direction to land on the same world-space knee axis.
+      pole.set(0, 0, flipped ? -1 : 1).transformDirection(vrm.humanoid.normalizedHumanBonesRoot.matrixWorld);
       pole.addScaledVector(direction, -pole.dot(direction)).normalize();
       const along = (leg.lengthA ** 2 - leg.lengthB ** 2 + distance ** 2) / (2 * distance);
       const bend = Math.sqrt(Math.max(0, leg.lengthA ** 2 - along ** 2));
@@ -104,6 +112,9 @@ function createAvatarMotion(THREE, vrm, profile) {
     const release = action === 'blow_kiss' ? smooth((age - 1.25) / 0.9) : 0;
     const height = Math.max(0.1, hips?.position.y || 1);
     handTarget.set(-0.015 - release * 0.16, 0.035 - release * 0.12, 0.10 + release * 0.27).multiplyScalar(height);
+    // Head world frame carries the VRM0 flip: conjugate the authored offset so
+    // the world-space target matches the VRM1 frame (in front of the face).
+    if (flipped) { handTarget.x = -handTarget.x; handTarget.z = -handTarget.z; }
     bones.head.node.localToWorld(handTarget);
     armFrom.copy(rightArm.upper.quaternion);
     forearmFrom.copy(rightArm.lower.quaternion);
@@ -112,7 +123,7 @@ function createAvatarMotion(THREE, vrm, profile) {
     const distance = Math.max(Math.abs(rightArm.lengthA - rightArm.lengthB) + 0.00001,
       Math.min(direction.length(), rightArm.lengthA + rightArm.lengthB - 0.00001));
     direction.normalize();
-    pole.set(-1, -1, 0).transformDirection(vrm.humanoid.normalizedHumanBonesRoot.matrixWorld);
+    pole.set(flipped ? 1 : -1, -1, 0).transformDirection(vrm.humanoid.normalizedHumanBonesRoot.matrixWorld);
     pole.addScaledVector(direction, -pole.dot(direction)).normalize();
     const along = (rightArm.lengthA ** 2 - rightArm.lengthB ** 2 + distance ** 2) / (2 * distance);
     knee.copy(c).addScaledVector(direction, along)
@@ -211,7 +222,7 @@ function createAvatarMotion(THREE, vrm, profile) {
     for (const bone of Object.values(bones)) bone.node.quaternion.copy(bone.from).slerp(bone.target, blend);
     if (hips) {
       const height = Math.max(0.1, hips.position.y);
-      hipTarget.copy(hips.position).add(hipOffset.set(hipX * height, hipY * height, 0));
+      hipTarget.copy(hips.position).add(hipOffset.set((flipped ? -hipX : hipX) * height, hipY * height, 0));
       hips.node.position.copy(hipFrom).lerp(hipTarget, blend);
     }
     plantFeet();

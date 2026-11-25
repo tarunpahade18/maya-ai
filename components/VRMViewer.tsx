@@ -5,8 +5,15 @@ import React, {
   useRef,
 } from "react";
 import { StyleSheet, View } from "react-native";
-import { WebView, WebViewMessageEvent } from "react-native-webview";
+import { WebView as RNWebView, WebViewMessageEvent } from "react-native-webview";
+import type { WebViewProps } from "react-native-webview";
 import { AVATAR_MOTION_SCRIPT, MOTION_PROFILES } from "../lib/avatar-motion";
+
+// react-native-webview@14 ships a root index.d.ts whose generic defaults to
+// `undefined`, collapsing its props to `never`. Cast back to a usable component.
+const WebView = RNWebView as unknown as React.ComponentType<
+  WebViewProps & { ref?: React.Ref<RNWebView> }
+>;
 
 type Props = {
   avatarUrl: string;
@@ -522,7 +529,7 @@ export default forwardRef<VRMViewerHandle, Props>(function VRMViewer({
 }, ref) {
 
   const webViewRef =
-    useRef<WebView>(null);
+    useRef<RNWebView>(null);
 
   const readyRef = useRef(false);
   const modelReadyRef = useRef(false);

@@ -1,0 +1,40 @@
+workflows:
+  ios-workflow:
+    name: iOS Build
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+
+    environment:
+      node: latest
+      xcode: latest
+      cocoapods: default
+      vars:
+        BUNDLE_ID: com.waifuaigf.app
+
+    scripts:
+      - name: Install dependencies
+        script: |
+          npm install
+
+      - name: Generate iOS project
+        script: |
+          npx expo prebuild --platform ios
+
+      - name: Install CocoaPods
+        script: |
+          cd ios
+          pod install
+
+      - name: Build iOS app
+        script: |
+          cd ios
+          xcodebuild \
+            -workspace *.xcworkspace \
+            -scheme $(xcodebuild -list -workspace *.xcworkspace | grep -A 1 Schemes | tail -1 | xargs) \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath $CM_BUILD_DIR/build.xcarchive \
+            archive CODE_SIGNING_ALLOWED=NO
+
+    artifacts:
+      - build/**/*.xcarchive

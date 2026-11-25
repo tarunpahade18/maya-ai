@@ -58,6 +58,13 @@ function RootNavigator() {
           animation: 'slide_from_right',
         }}
       />
+      <Stack.Screen
+        name="story/[scenarioId]"
+        options={{
+          headerShown: false,
+          animation: 'slide_from_right',
+        }}
+      />
       <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Settings' }} />
     </Stack>
   );

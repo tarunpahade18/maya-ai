@@ -4,25 +4,42 @@ import {
   Text,
   ScrollView,
   StyleSheet,
-  TouchableOpacity,
+  Pressable,
+  Switch,
   Alert,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import { Colors, Spacing, FontSizes, BorderRadius } from '@/constants/theme';
+import Constants from 'expo-constants';
+import * as Updates from 'expo-updates';
 import { useApp } from '@/context/AppContext';
 import { useAuth } from '@/context/AuthContext';
 
-export default function ProfileScreen() {
-  const {
-    isTTSEnabled,
-    isSTTEnabled,
-    toggleTTS,
-    toggleSTT,
-  } = useApp();
+const SERIF = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia' });
 
+const palette = {
+  background: '#0B0B0A',
+  surface: '#131312',
+  ink: '#F4F1E6',
+  muted: '#8B8A80',
+  faint: '#5E5D55',
+  hairline: '#232320',
+  accent: '#F2EE9B',
+  danger: '#E06A63',
+};
+
+export default function ProfileScreen() {
+  const { isTTSEnabled, isSTTEnabled, toggleTTS, toggleSTT } = useApp();
   const { user, logout, deleteAccount } = useAuth();
   const [isDeleting, setIsDeleting] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const insets = useSafeAreaInsets();
+
+  const version = Constants.expoConfig?.version ?? '1.0.3';
+  const initial = (user?.username || 'D').charAt(0).toUpperCase();
 
   const handleLogout = () => {
     Alert.alert('Logout', 'Are you sure you want to logout?', [
@@ -69,272 +86,373 @@ export default function ProfileScreen() {
     }
   };
 
+  const checkForUpdates = async () => {
+    if (checking) return;
+    if (!Updates.isEnabled) {
+      setUpdateStatus('Updates are available in the production build.');
+      return;
+    }
+    try {
+      setChecking(true);
+      setUpdateStatus('Checking…');
+      const result = await Updates.checkForUpdateAsync();
+      if (!result.isAvailable) {
+        setUpdateStatus('You are on the latest version.');
+        return;
+      }
+      setUpdateStatus('Downloading update…');
+      await Updates.fetchUpdateAsync();
+      Alert.alert('Update ready', 'Restart now to apply the update?', [
+        { text: 'Later', style: 'cancel' },
+        { text: 'Restart', onPress: () => Updates.reloadAsync() },
+      ]);
+      setUpdateStatus('Update ready. Restart to apply.');
+    } catch (error) {
+      setUpdateStatus(error instanceof Error ? error.message : 'Update check failed.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
   return (
-    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
-      <View style={styles.header}>
-        <View style={styles.avatarContainer}>
+    <View style={styles.container}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingTop: insets.top + 8 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.topRow}>
+          <Text style={styles.wordmark}>daydream</Text>
+          <View style={styles.tagPill}>
+            <View style={styles.pillDot} />
+            <Text style={styles.pillText}>PROFILE</Text>
+          </View>
+        </View>
+
+        <View style={styles.profileCard}>
           <View style={styles.avatar}>
-            <Text style={styles.avatarText}>👤</Text>
+            <Text style={styles.avatarInitial}>{initial}</Text>
           </View>
-          <View style={styles.avatarBadge}>
-            <Text style={styles.badgeText}>Pro</Text>
+          <View style={styles.profileInfo}>
+            <Text style={styles.username} numberOfLines={1}>
+              {user?.username || 'Daydreamer'}
+            </Text>
+            <Text style={styles.userTag} numberOfLines={1}>
+              @{user?.username || 'user'}
+            </Text>
           </View>
         </View>
-        <Text style={styles.username}>{user?.username || 'AnimeVerse User'}</Text>
-        <Text style={styles.userTag}>@{user?.username || 'user'}</Text>
-      </View>
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>🎯 Quick Actions</Text>
-        <View style={styles.actionGrid}>
-          <TouchableOpacity style={[styles.actionCard, { borderColor: '#E50914' }]} onPress={() => router.push('/characters' as any)}>
-            <Text style={styles.actionIcon}>💬</Text>
-            <Text style={styles.actionLabel}>Chat with AI</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/modal')}>
-            <Text style={styles.actionIcon}>⚙️</Text>
+        <Text style={styles.sectionLabel}>QUICK ACTIONS</Text>
+        <View style={styles.actionRow}>
+          <Pressable
+            style={({ pressed }) => [styles.actionCard, pressed && styles.pressed]}
+            onPress={() => router.push('/characters' as any)}
+            accessibilityRole="button"
+            accessibilityLabel="Chat with AI"
+          >
+            <Text style={styles.actionIndex}>01</Text>
+            <Text style={styles.actionLabel}>Chat{'\n'}with AI</Text>
+            <Text style={styles.actionArrow}>{'\u{2192}'}</Text>
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [styles.actionCard, pressed && styles.pressed]}
+            onPress={() => router.push('/modal')}
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+          >
+            <Text style={styles.actionIndex}>02</Text>
             <Text style={styles.actionLabel}>Settings</Text>
-          </TouchableOpacity>
+            <Text style={styles.actionArrow}>{'\u{2192}'}</Text>
+          </Pressable>
         </View>
-      </View>
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>🎛️ AI Voice Controls</Text>
-        <View style={styles.settingItem}>
-          <View style={styles.settingInfo}>
-            <Text style={styles.settingIcon}>🔊</Text>
-            <View>
-              <Text style={styles.settingTitle}>Text-to-Speech (TTS)</Text>
-              <Text style={styles.settingSubtitle}>AI avatar speaks responses</Text>
-            </View>
-          </View>
-          <TouchableOpacity
-            style={[styles.toggle, isTTSEnabled && styles.toggleOn]}
-            onPress={toggleTTS}
-          >
-            <View style={[styles.toggleThumb, isTTSEnabled && styles.toggleThumbOn]} />
-          </TouchableOpacity>
+        <Text style={styles.sectionLabel}>VOICE</Text>
+        <View style={styles.group}>
+          <SettingRow
+            title="Text-to-Speech"
+            subtitle="Companion speaks replies aloud"
+            value={isTTSEnabled}
+            onChange={toggleTTS}
+          />
+          <View style={styles.divider} />
+          <SettingRow
+            title="Speech-to-Text"
+            subtitle="Talk to your companion with voice"
+            value={isSTTEnabled}
+            onChange={toggleSTT}
+          />
         </View>
-        <View style={styles.settingItem}>
-          <View style={styles.settingInfo}>
-            <Text style={styles.settingIcon}>🎤</Text>
-            <View>
-              <Text style={styles.settingTitle}>Speech-to-Text (STT)</Text>
-              <Text style={styles.settingSubtitle}>Voice chat with avatar</Text>
-            </View>
-          </View>
-          <TouchableOpacity
-            style={[styles.toggle, isSTTEnabled && styles.toggleOn]}
-            onPress={toggleSTT}
-          >
-            <View style={[styles.toggleThumb, isSTTEnabled && styles.toggleThumbOn]} />
-          </TouchableOpacity>
-        </View>
-      </View>
 
-      <View style={styles.footer}>
-        <Text style={styles.footerTitle}>Account</Text>
-        <TouchableOpacity
-          style={[styles.logoutButton, isDeleting && styles.buttonDisabled]}
-          onPress={handleLogout}
-          disabled={isDeleting}
-        >
-          <Text style={styles.logoutText}>Sign Out</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.deleteButton, isDeleting && styles.buttonDisabled]}
-          onPress={handleDeleteAccount}
-          disabled={isDeleting}
-        >
-          {isDeleting ? (
-            <ActivityIndicator color={Colors.dark.tint} />
-          ) : (
-            <Text style={styles.deleteText}>Delete Account</Text>
-          )}
-        </TouchableOpacity>
-        <Text style={styles.footerText}>AnimeVerse v1.0.0</Text>
+        <Text style={styles.sectionLabel}>UPDATES</Text>
+        <View style={styles.group}>
+          <View style={styles.updateRow}>
+            <View style={styles.updateInfo}>
+              <Text style={styles.rowTitle}>App version {version}</Text>
+              <Text style={styles.rowSubtitle} numberOfLines={2}>
+                {updateStatus ||
+                  (Updates.isEnabled
+                    ? 'Over-the-air updates are enabled.'
+                    : 'Over-the-air updates are enabled in production builds.')}
+              </Text>
+            </View>
+            <Pressable
+              onPress={checkForUpdates}
+              disabled={checking}
+              style={({ pressed }) => [
+                styles.checkBtn,
+                (pressed || checking) && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Check for updates"
+            >
+              {checking ? (
+                <ActivityIndicator size="small" color={palette.background} />
+              ) : (
+                <Text style={styles.checkBtnText}>Check</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+
+        <Text style={styles.sectionLabel}>ACCOUNT</Text>
+        <View style={styles.group}>
+          <Pressable
+            style={({ pressed }) => [styles.accountRow, pressed && styles.pressed]}
+            onPress={handleLogout}
+            disabled={isDeleting}
+            accessibilityRole="button"
+            accessibilityLabel="Sign out"
+          >
+            <Text style={styles.rowTitle}>Sign Out</Text>
+            <Text style={styles.actionArrow}>{'\u{2192}'}</Text>
+          </Pressable>
+          <View style={styles.divider} />
+          <Pressable
+            style={({ pressed }) => [styles.accountRow, pressed && styles.pressed]}
+            onPress={handleDeleteAccount}
+            disabled={isDeleting}
+            accessibilityRole="button"
+            accessibilityLabel="Delete account"
+          >
+            <Text style={[styles.rowTitle, { color: palette.danger }]}>Delete Account</Text>
+            {isDeleting ? (
+              <ActivityIndicator size="small" color={palette.danger} />
+            ) : (
+              <Text style={[styles.actionArrow, { color: palette.danger }]}>{'\u{2192}'}</Text>
+            )}
+          </Pressable>
+        </View>
+
+        <Text style={styles.footnote}>DayDream v{version} · Made for daydreamers</Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+function SettingRow({
+  title,
+  subtitle,
+  value,
+  onChange,
+}: {
+  title: string;
+  subtitle: string;
+  value: boolean;
+  onChange: () => void;
+}) {
+  return (
+    <View style={styles.settingRow}>
+      <View style={styles.settingInfo}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={styles.rowSubtitle}>{subtitle}</Text>
       </View>
-    </ScrollView>
+      <Switch
+        value={value}
+        onValueChange={onChange}
+        trackColor={{ false: '#2A2A27', true: palette.accent }}
+        thumbColor={value ? palette.background : '#8B8A80'}
+        ios_backgroundColor="#2A2A27"
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.dark.background,
-    paddingTop: 60,
-  },
-  header: {
+  container: { flex: 1, backgroundColor: palette.background },
+  content: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 48 },
+  topRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: Spacing.lg,
+    marginBottom: 30,
   },
-  avatarContainer: {
-    position: 'relative',
-    marginBottom: Spacing.md,
+  wordmark: {
+    color: palette.ink,
+    fontSize: 24,
+    fontFamily: SERIF,
+    letterSpacing: -0.5,
+  },
+  tagPill: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: palette.hairline,
+  },
+  pillDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: palette.accent },
+  pillText: {
+    color: palette.muted,
+    fontSize: 9.5,
+    letterSpacing: 1.2,
+    fontWeight: '700',
+  },
+  profileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    padding: 18,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    backgroundColor: palette.surface,
+    marginBottom: 34,
+    borderCurve: 'continuous',
   },
   avatar: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: Colors.dark.card,
-    justifyContent: 'center',
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: palette.accent + '1A',
+    borderWidth: 1,
+    borderColor: palette.accent + '40',
     alignItems: 'center',
-    borderWidth: 3,
-    borderColor: Colors.dark.tint,
+    justifyContent: 'center',
   },
-  avatarText: {
-    fontSize: 40,
+  avatarInitial: {
+    color: palette.accent,
+    fontSize: 30,
+    fontFamily: SERIF,
   },
-  avatarBadge: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    backgroundColor: Colors.dark.tint,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
-    borderRadius: 8,
-  },
-  badgeText: {
-    color: '#FFF',
-    fontSize: FontSizes.xs,
-    fontWeight: 'bold',
-  },
+  profileInfo: { flex: 1 },
   username: {
-    color: Colors.dark.text,
-    fontSize: FontSizes.xxl,
-    fontWeight: 'bold',
+    color: palette.ink,
+    fontSize: 28,
+    fontFamily: SERIF,
+    letterSpacing: -0.5,
   },
   userTag: {
-    color: Colors.dark.muted,
-    fontSize: FontSizes.md,
-    marginTop: Spacing.xs,
+    color: palette.muted,
+    fontSize: 13,
+    marginTop: 3,
   },
-  section: {
-    marginBottom: Spacing.lg,
-    paddingHorizontal: Spacing.md,
+  sectionLabel: {
+    color: palette.faint,
+    fontSize: 10,
+    letterSpacing: 1.6,
+    fontWeight: '700',
+    marginBottom: 10,
   },
-  sectionTitle: {
-    color: Colors.dark.text,
-    fontSize: FontSizes.lg,
-    fontWeight: 'bold',
-    marginBottom: Spacing.md,
-  },
-  actionGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
+  actionRow: { flexDirection: 'row', gap: 12, marginBottom: 28 },
   actionCard: {
-    width: '48%',
-    backgroundColor: Colors.dark.card,
-    padding: Spacing.md,
-    borderRadius: BorderRadius.lg,
-    alignItems: 'center',
+    flex: 1,
+    minHeight: 128,
+    padding: 14,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    backgroundColor: palette.surface,
+    justifyContent: 'space-between',
+    borderCurve: 'continuous',
   },
-  actionIcon: {
-    fontSize: 28,
-    marginBottom: Spacing.xs,
+  actionIndex: {
+    color: palette.faint,
+    fontSize: 9.5,
+    letterSpacing: 1.2,
+    fontWeight: '700',
   },
   actionLabel: {
-    color: Colors.dark.text,
-    fontSize: FontSizes.sm,
-    fontWeight: '600',
+    color: palette.ink,
+    fontSize: 18,
+    lineHeight: 21,
+    fontFamily: SERIF,
+    letterSpacing: -0.2,
   },
-  settingItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: Colors.dark.card,
-    padding: Spacing.md,
-    borderRadius: BorderRadius.lg,
-    marginBottom: Spacing.sm,
-  },
-  settingInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  settingIcon: {
-    fontSize: 24,
-    marginRight: Spacing.md,
-  },
-  settingTitle: {
-    color: Colors.dark.text,
-    fontSize: FontSizes.md,
-    fontWeight: '600',
-  },
-  settingSubtitle: {
-    color: Colors.dark.muted,
-    fontSize: FontSizes.sm,
-  },
-  toggle: {
-    width: 48,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: Colors.dark.border,
-    justifyContent: 'center',
-    paddingHorizontal: 2,
-  },
-  toggleOn: {
-    backgroundColor: Colors.dark.tint,
-  },
-  toggleThumb: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: '#FFF',
-  },
-  toggleThumbOn: {
-    alignSelf: 'flex-end',
-  },
-  footer: {
-    alignItems: 'center',
-    paddingVertical: Spacing.xl,
-    marginBottom: 100,
-  },
-  footerTitle: {
-    color: Colors.dark.text,
-    fontSize: FontSizes.lg,
-    fontWeight: 'bold',
-    marginBottom: Spacing.md,
-  },
-  logoutButton: {
-    backgroundColor: '#E50914',
-    borderRadius: 12,
-    paddingHorizontal: 32,
-    paddingVertical: 12,
-    marginBottom: 16,
-    minWidth: 200,
-    minHeight: 46,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoutText: {
-    color: '#fff',
-    fontSize: FontSizes.md,
-    fontWeight: '700',
-  },
-  deleteButton: {
+  actionArrow: { color: palette.accent, fontSize: 18, fontWeight: '700', alignSelf: 'flex-end' },
+  pressed: { opacity: 0.7 },
+  group: {
+    backgroundColor: palette.surface,
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#E50914',
-    borderRadius: 12,
-    paddingHorizontal: 32,
-    paddingVertical: 12,
-    marginBottom: 16,
-    minWidth: 200,
-    minHeight: 46,
+    borderColor: palette.hairline,
+    marginBottom: 28,
+    overflow: 'hidden',
+    borderCurve: 'continuous',
+  },
+  settingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 64,
+  },
+  settingInfo: { flex: 1, gap: 3 },
+  rowTitle: {
+    color: palette.ink,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  rowSubtitle: {
+    color: palette.muted,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: palette.hairline,
+    marginLeft: 16,
+  },
+  updateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 64,
+  },
+  updateInfo: { flex: 1, gap: 3 },
+  checkBtn: {
+    minWidth: 72,
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    backgroundColor: palette.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  deleteText: {
-    color: '#E50914',
-    fontSize: FontSizes.md,
+  checkBtnText: {
+    color: palette.background,
+    fontSize: 12,
     fontWeight: '700',
+    letterSpacing: 0.3,
   },
-  buttonDisabled: {
-    opacity: 0.5,
+  accountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    minHeight: 56,
   },
-  footerText: {
-    color: Colors.dark.muted,
-    fontSize: FontSizes.md,
+  footnote: {
+    color: palette.faint,
+    fontSize: 11,
+    letterSpacing: 0.4,
+    textAlign: 'center',
+    marginTop: 4,
   },
 });

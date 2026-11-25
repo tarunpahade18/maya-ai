@@ -3,14 +3,14 @@ import {
   View,
   Text,
   TextInput,
-  TouchableOpacity,
+  Pressable,
   FlatList,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
-  SafeAreaView,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AudioPlayer,
   RecordingPresets,
@@ -22,7 +22,8 @@ import {
 import { readAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import VRMViewer, { VRMViewerHandle } from '../../components/VRMViewer';
-import { getAuthToken } from '../../lib/api';
+import { api, getAuthToken } from '../../lib/api';
+import { getCharacter, resolveAvatarUrl } from '../../lib/characters';
 import { AvatarWebSocket } from '../../lib/avatar-websocket';
 import { useApp } from '../../context/AppContext';
 
@@ -32,13 +33,6 @@ interface Message {
   content: string;
   timestamp: Date;
 }
-
-const CHARACTERS: Record<string, { name: string; color: string; emoji: string }> = {
-  sakura: { name: 'Sakura', color: '#FF6B9D', emoji: '\u{1F338}' },
-  kaito: { name: 'Kaito', color: '#4ECDC4', emoji: '\u{1F3B6}' },
-  luna: { name: 'Luna', color: '#9B59B6', emoji: '\u{1F431}' },
-  ryu: { name: 'Ryu', color: '#E74C3C', emoji: '\u{1F525}' },
-};
 
 const EMOTION_TO_VRM: Record<string, string> = {
   happy: 'happy', excited: 'happy', flirty: 'happy',
@@ -51,6 +45,20 @@ const EMOTION_TO_VRM: Record<string, string> = {
 
 const DEFAULT_MODEL = 'mistralai/mistral-small-2603';
 
+const SERIF = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia' });
+
+const palette = {
+  background: '#0B0B0A',
+  surface: '#131312',
+  ink: '#F4F1E6',
+  muted: '#8B8A80',
+  faint: '#5E5D55',
+  hairline: '#232320',
+  accent: '#F2EE9B',
+  danger: '#E06A63',
+  online: '#8FD694',
+};
+
 const ANIMATION_MAP: Record<string, string> = {
   idle: 'idle', wave: 'wave', nod: 'nod', shake_head: 'shake_head',
   laugh: 'laugh', think: 'think', point: 'point', shrug: 'shrug',
@@ -59,10 +67,11 @@ const ANIMATION_MAP: Record<string, string> = {
 
 export default function ChatScreen() {
   const router = useRouter();
-  const { characterId, characterName, avatarUrl } = useLocalSearchParams<{
+  const insets = useSafeAreaInsets();
+  const { characterId, characterName, avatarUrl: avatarUrlParam } = useLocalSearchParams<{
     characterId: string;
-    characterName: string;
-    avatarUrl: string;
+    characterName?: string;
+    avatarUrl?: string;
   }>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState('');
@@ -72,6 +81,7 @@ export default function ChatScreen() {
   const [wsConnected, setWsConnected] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [errorNote, setErrorNote] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | undefined>(avatarUrlParam);
 
   const flatListRef = useRef<FlatList>(null);
   const viewerRef = useRef<VRMViewerHandle>(null);
@@ -93,8 +103,26 @@ export default function ChatScreen() {
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
-  const char = CHARACTERS[characterId] || CHARACTERS.sakura;
+  const char = getCharacter(characterId);
   const displayName = characterName || char.name;
+
+  // When the screen is opened without params (direct landing), resolve the
+  // model URL from the character map + avatar DB, falling back to R2.
+  useEffect(() => {
+    if (avatarUrlParam) return;
+    let stale = false;
+    (async () => {
+      try {
+        const { avatars } = await api.avatars.list();
+        if (!stale) setAvatarUrl(resolveAvatarUrl(char, avatars));
+      } catch {
+        if (!stale) setAvatarUrl(resolveAvatarUrl(char, []));
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [avatarUrlParam, char]);
 
   /* ── Audio Playback ── */
   const playNextAudioChunk = async () => {
@@ -316,77 +344,119 @@ export default function ChatScreen() {
   ), [char, displayName]);
 
   return (
-    <SafeAreaView style={styles.container}>
+    <View style={styles.container}>
       {/* 3D Model */}
       <View style={styles.viewerWrap}>
         {avatarUrl ? (
           <VRMViewer ref={viewerRef} avatarUrl={avatarUrl} characterId={characterId} />
         ) : (
-          <View style={styles.viewer}>
-            <ActivityIndicator size="large" color="#E50914" />
+          <View style={styles.viewerLoading}>
+            <ActivityIndicator size="small" color={palette.accent} />
           </View>
         )}
-        <View style={styles.viewerOverlay}>
+        <View style={[styles.viewerOverlay, { paddingTop: insets.top + 10 }]}>
           <View style={styles.topBar}>
-            <TouchableOpacity
-              style={styles.backBtn}
+            <Pressable
+              style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
               onPress={() => router.back()}
               accessibilityRole="button"
               accessibilityLabel="Go back"
             >
-              <Text style={styles.backBtnText}>{'←'}</Text>
-            </TouchableOpacity>
-            <View style={styles.statusRow}>
-              <View style={[styles.dot, { backgroundColor: wsConnected ? '#4CAF50' : '#F44336' }]} />
-              <Text style={styles.statusText}>
-                {isSpeaking ? `${displayName} is speaking...` : wsConnected ? displayName : 'Connecting...'}
+              <Text style={styles.backBtnText}>{'\u{2190}'}</Text>
+            </Pressable>
+            <View style={styles.livePill}>
+              <View
+                style={[
+                  styles.liveDot,
+                  { backgroundColor: wsConnected ? palette.online : palette.danger },
+                ]}
+              />
+              <Text style={styles.liveText}>
+                {isSpeaking ? 'SPEAKING' : wsConnected ? 'LIVE' : 'CONNECTING'}
               </Text>
             </View>
           </View>
-          <View>
+
+          <View style={styles.viewerBottom}>
+            <View style={styles.heroMeta}>
+              <Text style={styles.heroName} numberOfLines={1}>
+                {displayName}
+              </Text>
+              <Text style={styles.heroMotion} numberOfLines={1}>
+                {char.motion}
+              </Text>
+            </View>
+
+            {isSpeaking && (
+              <View style={styles.soundWaves}>
+                {[10, 18, 26, 18, 10].map((h, i) => (
+                  <View key={i} style={[styles.wave, { height: h }]} />
+                ))}
+              </View>
+            )}
+
             <View style={styles.actionRow}>
               {[
-                { key: 'dance', label: 'Dance', icon: '\u{1F483}' },
-                { key: 'wave', label: 'Wave', icon: '\u{1F44B}' },
-                { key: 'smile', label: 'Smile', icon: '\u{1F60A}' },
-                { key: 'blow_kiss', label: 'Kiss', icon: '\u{1F618}' },
-                { key: 'idle', label: 'Stop', icon: '\u{23F9}' },
+                { key: 'dance', label: 'Dance' },
+                { key: 'wave', label: 'Wave' },
+                { key: 'smile', label: 'Smile' },
+                { key: 'idle', label: 'Stop' },
               ].map((a) => (
-                <TouchableOpacity
+                <Pressable
                   key={a.key}
-                  style={styles.actionBtn}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    a.key === 'idle' && styles.actionBtnGhost,
+                    pressed && styles.pressed,
+                  ]}
                   accessibilityRole="button"
                   accessibilityLabel={a.key === 'idle' ? 'Stop character motion' : `${a.label} motion`}
                   onPress={() => viewerRef.current?.postAction(a.key)}
                 >
-                  <Text style={styles.actionBtnIcon}>{a.icon}</Text>
-                  <Text style={styles.actionBtnLabel}>{a.label}</Text>
-                </TouchableOpacity>
+                  <Text
+                    style={[styles.actionBtnLabel, a.key === 'idle' && styles.actionBtnLabelGhost]}
+                  >
+                    {a.label}
+                  </Text>
+                </Pressable>
               ))}
             </View>
-            {isSpeaking && (
-              <View style={styles.speakingOverlay}>
-                <View style={styles.soundWaves}>
-                  {[10, 20, 30, 20, 10].map((h, i) => (
-                    <View key={i} style={[styles.wave, { height: h }]} />
-                  ))}
-                </View>
-              </View>
-            )}
           </View>
         </View>
       </View>
 
       {/* Chat */}
-      <KeyboardAvoidingView style={styles.chatWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView
+        style={styles.chatWrap}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={styles.sectionRow}>
+          <Text style={styles.sectionLabel}>CONVERSATION</Text>
+          <Text style={styles.sectionCount}>
+            {messages.length === 0 ? 'NEW' : `${messages.length} MESSAGES`}
+          </Text>
+        </View>
+
         <FlatList
           ref={flatListRef}
           data={messages}
           renderItem={renderMessage}
           keyExtractor={(item) => item.id}
           style={styles.msgList}
-          contentContainerStyle={styles.msgListContent}
+          contentContainerStyle={[
+            styles.msgListContent,
+            messages.length === 0 && styles.msgListEmpty,
+          ]}
           onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+          showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            !isTyping && !streamingText ? (
+              <View style={styles.empty}>
+                <Text style={styles.emptyTitle}>Say hello to {displayName}.</Text>
+                <Text style={styles.emptySub}>{char.desc}</Text>
+              </View>
+            ) : undefined
+          }
           ListFooterComponent={
             <>
               {errorNote && (
@@ -396,14 +466,18 @@ export default function ChatScreen() {
               )}
               {isListening && (
                 <View style={styles.typing}>
-                  <ActivityIndicator size="small" color="#E50914" />
-                  <Text style={[styles.typingText, { color: '#E50914' }]}>Listening... tap stop when done</Text>
+                  <View style={[styles.typingDot, { backgroundColor: palette.danger }]} />
+                  <Text style={[styles.typingText, { color: palette.danger }]}>
+                    Listening — tap stop when done
+                  </Text>
                 </View>
               )}
               {isTyping && (
                 <View style={styles.typing}>
-                  <ActivityIndicator size="small" color={char.color} />
-                  <Text style={[styles.typingText, { color: char.color }]}>{displayName} is thinking...</Text>
+                  <View style={[styles.typingDot, { backgroundColor: char.color }]} />
+                  <Text style={[styles.typingText, { color: palette.muted }]}>
+                    {displayName} is thinking…
+                  </Text>
                 </View>
               )}
               {streamingText ? (
@@ -416,73 +490,294 @@ export default function ChatScreen() {
           }
         />
 
-        <View style={styles.inputRow}>
-          <TextInput
-            style={styles.input}
-            value={inputText}
-            onChangeText={setInputText}
-            placeholder={`Say something to ${displayName}...`}
-            placeholderTextColor="#555"
-            multiline
-            maxLength={500}
-            onSubmitEditing={sendTextMessage}
-            returnKeyType="send"
-          />
-          <TouchableOpacity style={[styles.micBtn, isListening && styles.micBtnActive]} onPress={toggleMic}>
-            <Text style={styles.micBtnIcon}>{isListening ? '\u{23F9}\uFE0F' : '\u{1F3A4}'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
+        <View style={[styles.inputRow, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <View style={styles.inputShell}>
+            <TextInput
+              style={styles.input}
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder={`Message ${displayName}…`}
+              placeholderTextColor={palette.faint}
+              multiline
+              maxLength={500}
+              onSubmitEditing={sendTextMessage}
+              returnKeyType="send"
+            />
+          </View>
+          <Pressable
+            style={({ pressed }) => [
+              styles.micBtn,
+              isListening && styles.micBtnActive,
+              pressed && styles.pressed,
+            ]}
+            onPress={toggleMic}
+            accessibilityRole="button"
+            accessibilityLabel={isListening ? 'Stop listening' : 'Start voice input'}
+          >
+            <Text style={[styles.micBtnText, isListening && styles.micBtnTextActive]}>
+              {isListening ? 'STOP' : 'MIC'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [
+              styles.sendBtn,
+              !inputText.trim() && styles.sendBtnDisabled,
+              pressed && styles.pressed,
+            ]}
             onPress={sendTextMessage}
             disabled={!inputText.trim()}
+            accessibilityRole="button"
+            accessibilityLabel="Send message"
           >
-            <Text style={styles.sendBtnText}>Send</Text>
-          </TouchableOpacity>
+            <Text style={styles.sendBtnText}>{'\u{2191}'}</Text>
+          </Pressable>
         </View>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0F0F0F' },
-  viewerWrap: { height: 340, backgroundColor: '#1a1a2e', position: 'relative' },
-  viewer: { flex: 1 },
-  viewerOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'space-between', padding: 12 },
-  topBar: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(0,0,0,0.55)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)', justifyContent: 'center', alignItems: 'center' },
-  backBtnText: { color: '#fff', fontSize: 18, fontWeight: '700' },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  statusText: { color: '#fff', fontSize: 13, fontWeight: '600' },
-  speakingOverlay: { alignItems: 'center', paddingBottom: 20 },
-  actionRow: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginBottom: 14 },
-  actionBtn: { alignItems: 'center', minWidth: 56, borderRadius: 14, paddingVertical: 8, backgroundColor: 'rgba(0,0,0,0.55)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' },
-  actionBtnIcon: { fontSize: 22 },
-  actionBtnLabel: { color: '#fff', fontSize: 11, fontWeight: '600', marginTop: 2 },
-  soundWaves: { flexDirection: 'row', gap: 4, alignItems: 'flex-end', height: 30 },
-  wave: { width: 4, borderRadius: 2, backgroundColor: '#FF6B9D' },
+  container: { flex: 1, backgroundColor: palette.background },
+  viewerWrap: {
+    height: 360,
+    backgroundColor: palette.surface,
+    position: 'relative',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.hairline,
+  },
+  viewerLoading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  viewerOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 18,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  backBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(19,19,18,0.72)',
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderCurve: 'continuous',
+  },
+  backBtnText: { color: palette.ink, fontSize: 17, marginTop: -1 },
+  livePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(19,19,18,0.72)',
+    borderWidth: 1,
+    borderColor: palette.hairline,
+  },
+  liveDot: { width: 5, height: 5, borderRadius: 3 },
+  liveText: {
+    color: palette.ink,
+    fontSize: 9.5,
+    letterSpacing: 1.4,
+    fontWeight: '700',
+  },
+  viewerBottom: { gap: 14 },
+  heroMeta: { gap: 4 },
+  heroName: {
+    color: palette.ink,
+    fontSize: 38,
+    fontFamily: SERIF,
+    letterSpacing: -0.8,
+    textShadowColor: 'rgba(0,0,0,0.5)',
+    textShadowRadius: 10,
+  },
+  heroMotion: {
+    color: palette.muted,
+    fontSize: 10,
+    letterSpacing: 1.3,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    textShadowColor: 'rgba(0,0,0,0.5)',
+    textShadowRadius: 8,
+  },
+  soundWaves: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: 26 },
+  wave: { width: 3, borderRadius: 2, backgroundColor: palette.accent },
+  actionRow: { flexDirection: 'row', gap: 8 },
+  actionBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(19,19,18,0.78)',
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    borderCurve: 'continuous',
+  },
+  actionBtnGhost: { backgroundColor: 'rgba(11,11,10,0.55)' },
+  actionBtnLabel: {
+    color: palette.ink,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.3,
+  },
+  actionBtnLabelGhost: { color: palette.muted },
+  pressed: { opacity: 0.7 },
   chatWrap: { flex: 1 },
-  msgList: { flex: 1, paddingHorizontal: 12 },
-  msgListContent: { paddingVertical: 12, gap: 8 },
-  bubble: { maxWidth: '80%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16 },
-  userBubble: { alignSelf: 'flex-end', backgroundColor: '#E50914', borderBottomRightRadius: 4 },
-  assistantBubble: { alignSelf: 'flex-start', backgroundColor: '#1E1E2E', borderBottomLeftRadius: 4 },
-  streamingBubble: { borderWidth: 1, borderColor: '#FF6B9D40' },
-  charName: { fontSize: 11, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.5 },
-  bubbleText: { fontSize: 15, lineHeight: 20 },
-  userText: { color: '#fff' },
-  assistantText: { color: '#E0E0E0' },
-  typing: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 12 },
-  typingText: { fontSize: 13, fontStyle: 'italic' },
-  errorNote: { paddingVertical: 6, paddingHorizontal: 12 },
-  errorNoteText: { color: '#FF6B6B', fontSize: 13 },
-  inputRow: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#1E1E2E', gap: 8 },
-  input: { flex: 1, backgroundColor: '#1E1E2E', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, color: '#fff', fontSize: 15, maxHeight: 100 },
-  micBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#1E1E2E', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#444' },
-  micBtnActive: { backgroundColor: '#E50914', borderColor: '#E50914', transform: [{ scale: 1.1 }] },
-  micBtnIcon: { fontSize: 20 },
-  sendBtn: { backgroundColor: '#E50914', borderRadius: 20, paddingHorizontal: 20, paddingVertical: 10, justifyContent: 'center', alignItems: 'center' },
-  sendBtnDisabled: { opacity: 0.4 },
-  sendBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  sectionRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 10,
+  },
+  sectionLabel: {
+    color: palette.faint,
+    fontSize: 10,
+    letterSpacing: 1.6,
+    fontWeight: '700',
+  },
+  sectionCount: {
+    color: palette.faint,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    fontWeight: '600',
+  },
+  msgList: { flex: 1 },
+  msgListContent: { paddingHorizontal: 20, paddingBottom: 16, gap: 10 },
+  msgListEmpty: { flexGrow: 1, justifyContent: 'center' },
+  empty: { alignItems: 'center', gap: 8, paddingHorizontal: 24, paddingBottom: 20 },
+  emptyTitle: {
+    color: palette.ink,
+    fontSize: 22,
+    fontFamily: SERIF,
+    letterSpacing: -0.3,
+    textAlign: 'center',
+  },
+  emptySub: {
+    color: palette.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
+  },
+  bubble: {
+    maxWidth: '82%',
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    borderRadius: 18,
+    borderCurve: 'continuous',
+  },
+  userBubble: {
+    alignSelf: 'flex-end',
+    backgroundColor: palette.accent,
+    borderBottomRightRadius: 6,
+  },
+  assistantBubble: {
+    alignSelf: 'flex-start',
+    backgroundColor: palette.surface,
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    borderBottomLeftRadius: 6,
+  },
+  streamingBubble: { borderColor: palette.accent + '40' },
+  charName: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    marginBottom: 4,
+    textTransform: 'uppercase',
+    letterSpacing: 1.2,
+  },
+  bubbleText: { fontSize: 15, lineHeight: 21 },
+  userText: { color: palette.background },
+  assistantText: { color: palette.ink },
+  typing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 2,
+  },
+  typingDot: { width: 5, height: 5, borderRadius: 3 },
+  typingText: { fontSize: 12.5, fontStyle: 'italic' },
+  errorNote: {
+    alignSelf: 'flex-start',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: palette.danger + '40',
+    backgroundColor: palette.danger + '14',
+    borderCurve: 'continuous',
+  },
+  errorNoteText: { color: palette.danger, fontSize: 12.5 },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    gap: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.hairline,
+    backgroundColor: palette.background,
+  },
+  inputShell: {
+    flex: 1,
+    minHeight: 48,
+    justifyContent: 'center',
+    backgroundColor: palette.surface,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    paddingHorizontal: 16,
+    borderCurve: 'continuous',
+  },
+  input: {
+    color: palette.ink,
+    fontSize: 15,
+    maxHeight: 100,
+    paddingVertical: 12,
+  },
+  micBtn: {
+    height: 48,
+    minWidth: 56,
+    paddingHorizontal: 14,
+    borderRadius: 24,
+    backgroundColor: palette.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: palette.hairline,
+    borderCurve: 'continuous',
+  },
+  micBtnActive: { backgroundColor: palette.accent, borderColor: palette.accent },
+  micBtnText: {
+    color: palette.muted,
+    fontSize: 9.5,
+    letterSpacing: 1.2,
+    fontWeight: '700',
+  },
+  micBtnTextActive: { color: palette.background },
+  sendBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: palette.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderCurve: 'continuous',
+  },
+  sendBtnDisabled: { opacity: 0.28 },
+  sendBtnText: { color: palette.background, fontSize: 20, fontWeight: '700', marginTop: -2 },
 });
