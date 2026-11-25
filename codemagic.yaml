@@ -8,6 +8,8 @@ workflows:
       node: latest
       xcode: latest
       cocoapods: default
+      groups:
+        - expo-config
       vars:
         BUNDLE_ID: com.waifuaigf.app
 
